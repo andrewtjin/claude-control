@@ -455,7 +455,9 @@ describe('SessionPlanner — stream mode (per-session thread surface)', () => {
     p.onStatus(ROUTE, status('running'), 5000, 'stream');
     p.onStopRequested(ROUTE, 6000);
     // The stop interrupts the turn first: idle, then done.
-    expect(lineSends(p.onStatus(ROUTE, status('waiting_input'), 6100, 'stream').ops)).toHaveLength(0);
+    expect(lineSends(p.onStatus(ROUTE, status('waiting_input'), 6100, 'stream').ops)).toHaveLength(
+      0,
+    );
     p.onStatus(ROUTE, status('done'), 6200, 'stream');
     // A session that was not being stopped still gets the invitation.
     const other = new SessionPlanner();
