@@ -171,6 +171,46 @@ describe('DiscordJsGateway — per-session delivery is serialized', () => {
     expect(sink.sends.length).toBe(1); // still exactly one card
     expect(sink.message.editCount).toBe(1); // "stopping…" landed as an edit on that card
   });
+
+  it('/stop queues its "stopping…" nudge before the reply round trip, so the daemon\'s answer cannot overtake it', async () => {
+    // The daemon answers a stop within milliseconds (idle, then done), sooner than Discord answers
+    // the interaction reply. Queued after the reply, the nudge would land after `done` and the
+    // planner would already have treated the idle frame as a session waiting for input.
+    class StopGateway extends TestGateway {
+      readonly events: string[] = [];
+      slash(interaction: ChatInputCommandInteraction): Promise<void> {
+        return this.onSlashCommand(interaction);
+      }
+      protected override nudgeStop(route: SessionRoute): Promise<void> {
+        this.events.push(`nudge:${route.sessionId}`);
+        return super.nudgeStop(route);
+      }
+    }
+    const gw = new StopGateway({ relay: stubRelay, pairing: stubPairing });
+    gw.testSink = new FakeSink();
+    const record = (what: string) => () => {
+      gw.events.push(what);
+      return Promise.resolve(undefined);
+    };
+    const fake = {
+      commandName: 'stop',
+      user: { id: 'u1' },
+      deferred: false,
+      replied: false,
+      options: { getString: () => 's1' },
+      deferReply: record('defer'),
+      reply: record('reply'),
+      editReply: record('reply'),
+      followUp: record('reply'),
+    } as unknown as ChatInputCommandInteraction;
+
+    await gw.slash(fake);
+
+    const nudge = gw.events.indexOf('nudge:s1');
+    const reply = gw.events.indexOf('reply');
+    expect(nudge).toBeGreaterThanOrEqual(0);
+    expect(reply).toBeGreaterThan(nudge);
+  });
 });
 
 /** A fake permission-card message: exposes just enough of discord.js's `Message` shape for

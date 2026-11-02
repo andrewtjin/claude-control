@@ -1897,15 +1897,21 @@ export class DiscordJsGateway implements DiscordGateway {
       default:
         result = { kind: 'error', message: `unknown command: ${interaction.commandName}` };
     }
-    await this.reply(interaction, result);
     // A successful /stop should flip the live session card to "stopping…" at once, not wait for the
-    // daemon's terminal status. No-op when that session was never streamed to a card here.
-    if (interaction.commandName === 'stop' && result.kind !== 'error') {
-      await this.nudgeStop({
-        discordUserId: userId,
-        sessionId: interaction.options.getString('session', true),
-      });
-    }
+    // daemon's terminal status. No-op when that session was never streamed to a card here. Queued on
+    // the session's route chain BEFORE the reply: the daemon answers a stop within milliseconds (the
+    // interrupted turn goes idle, then done), and those frames must not overtake the nudge while the
+    // reply's Discord round trip is in flight. Awaited after the reply, so the interaction is still
+    // acknowledged first.
+    const nudged =
+      interaction.commandName === 'stop' && result.kind !== 'error'
+        ? this.nudgeStop({
+            discordUserId: userId,
+            sessionId: interaction.options.getString('session', true),
+          })
+        : undefined;
+    await this.reply(interaction, result);
+    await nudged;
   }
 
   /**
@@ -2320,14 +2326,17 @@ export class DiscordJsGateway implements DiscordGateway {
       return;
     }
     const result = this.dispatchButton(userId, outcome, key);
+    // A confirmed Stop from the card flips it to "stopping…" (same as /stop), composing the two-tap
+    // confirm + dedupe path above with the live-card state. Queued before the interaction calls
+    // below for the reason given in the /stop path; awaited after them.
+    const nudged =
+      outcome.action === 'stop' && result.kind !== 'error'
+        ? this.nudgeStop({ discordUserId: userId, sessionId: outcome.id })
+        : undefined;
     // Clear the card's buttons so it can't be tapped again, then report the outcome ephemerally.
     await interaction.update({ components: [] });
     await this.followUp(interaction, result);
-    // A confirmed Stop from the card flips it to "stopping…" immediately (same as /stop), composing
-    // the two-tap confirm + dedupe path above with the live-card state.
-    if (outcome.action === 'stop' && result.kind !== 'error') {
-      await this.nudgeStop({ discordUserId: userId, sessionId: outcome.id });
-    }
+    await nudged;
   }
 
   /** Map an executed button to its command handler. `switch` needs a fresh requestId per attempt;
