@@ -804,6 +804,9 @@ export class SessionPlanner {
         this.line(view, '🔐 waiting for a permission decision — approve or deny on the card here'),
       );
     } else if (state === 'waiting_input') {
+      // A stop interrupts the turn first, so the session passes through idle on its way to done;
+      // inviting a reply to a session that is being stopped would be false.
+      if (view.stopping) return;
       // Only invite typing where typing is heard (see SessionPlannerConfig.repliesReadable).
       ops.push(
         this.line(

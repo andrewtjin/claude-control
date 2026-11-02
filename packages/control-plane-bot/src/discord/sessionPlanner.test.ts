@@ -449,6 +449,21 @@ describe('SessionPlanner — stream mode (per-session thread surface)', () => {
     const second = p.onStopRequested(ROUTE, 6100);
     expect(second.ops).toHaveLength(0);
   });
+
+  it('does not invite a reply while a stop passes the session through idle', () => {
+    const p = new SessionPlanner();
+    p.onStatus(ROUTE, status('running'), 5000, 'stream');
+    p.onStopRequested(ROUTE, 6000);
+    // The stop interrupts the turn first: idle, then done.
+    expect(lineSends(p.onStatus(ROUTE, status('waiting_input'), 6100, 'stream').ops)).toHaveLength(0);
+    p.onStatus(ROUTE, status('done'), 6200, 'stream');
+    // A session that was not being stopped still gets the invitation.
+    const other = new SessionPlanner();
+    other.onStatus(ROUTE, status('running'), 5000, 'stream');
+    const idle = lineSends(other.onStatus(ROUTE, status('waiting_input'), 6100, 'stream').ops);
+    expect(idle).toHaveLength(1);
+    expect((idle[0] as { content: string }).content).toContain('waiting for input');
+  });
 });
 
 describe('SessionPlanner — stream mode ordering and fences', () => {
