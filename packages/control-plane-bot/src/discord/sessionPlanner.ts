@@ -244,6 +244,10 @@ interface SessionView {
   /** Whether the current turn already posted its reply or failure line. Cleared when a new turn
    *  starts; read when the session is stopped, so a stop after the reply adds no second outcome. */
   replied: boolean;
+  /** Whether the current turn went idle without replying. A phone stop interrupts the turn first,
+   *  so the session settles `waiting_input` before the stop ends it `done`; this keeps that stop
+   *  reading as a turn cut off rather than an idle session ended. Cleared with `replied`. */
+  cutOff: boolean;
   /** The daemon-run token last seen on this session's output (see `session.output.epoch`).
    *  `undefined` until the first epoch-bearing chunk; a CHANGE means the daemon restarted and
    *  resumed the session, so reassembly is reset. Stays `undefined` forever for a pre-epoch
@@ -306,7 +310,13 @@ export class SessionPlanner {
     const first = !view.cardPosted;
     const prevState = view.state;
     view.state = payload.state;
-    if (prevState === 'waiting_input' && MID_TURN_STATES.has(payload.state)) view.replied = false;
+    if (prevState === 'waiting_input' && MID_TURN_STATES.has(payload.state)) {
+      view.replied = false;
+      view.cutOff = false;
+    }
+    if (MID_TURN_STATES.has(prevState) && payload.state === 'waiting_input' && !view.replied) {
+      view.cutOff = true;
+    }
     view.summary = payload.summary ?? undefined;
     view.accountId = payload.accountId ?? undefined;
     // Only advance the slot on a frame that carries one: a later status frame from an older code
@@ -331,7 +341,7 @@ export class SessionPlanner {
       view.quiet &&
       payload.state === 'done' &&
       known &&
-      MID_TURN_STATES.has(prevState) &&
+      (MID_TURN_STATES.has(prevState) || (prevState === 'waiting_input' && view.cutOff)) &&
       !view.replied
     ) {
       ops.push(this.line(view, '⏹ the session ended before replying'));
@@ -477,6 +487,7 @@ export class SessionPlanner {
         openFence: undefined,
         quiet: false,
         replied: false,
+        cutOff: false,
         outputEpoch: undefined,
         outputRestarted: false,
         fullStdout: '',

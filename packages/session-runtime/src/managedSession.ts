@@ -198,6 +198,10 @@ interface TurnContext {
   /** Exactly one failure decision per turn: an `error`, the failed `turn_result` behind it and
    *  a stream throw after either are all the same death. */
   failureHandled: boolean;
+  /** Set by `interrupt()` while this turn is in flight. The SDK reports an interrupted turn as an
+   *  error result, but that is the interrupt landing, not the work failing: it must neither show
+   *  a failure nor stamp the session failed (a stop would then end as `failed`). */
+  interrupted: boolean;
 }
 
 /** A retry that has come due: the prompt to run, the budget it spends, and the turn whose
@@ -291,6 +295,8 @@ export function startManagedSession(opts: ManagedSessionOptions): SessionHandle 
   // against this: a stream that keeps delivering after its turn was superseded is talking
   // about work the session has already replaced (see TurnContext).
   let latestTurnId = 0;
+  // The context of the latest turn, so `interrupt()` can mark the turn it cuts off.
+  let latestTurn: TurnContext | undefined;
   let turnSeq = 0;
   // ---- auto-continue (see AutoContinuePolicy) ----
   const autoContinue = opts.autoContinue;
@@ -411,6 +417,13 @@ export function startManagedSession(opts: ManagedSessionOptions): SessionHandle 
   function handleTurnFailure(text: string, turn: TurnContext, displayGiveUp: () => void): void {
     if (turn.failureHandled) return;
     turn.failureHandled = true;
+
+    // The operator cut this turn off: nothing failed and nothing should be retried. The session
+    // settles idle, where an interrupt leaves it, and a stop that follows ends it `done`.
+    if (turn.interrupted) {
+      setState('waiting_input');
+      return;
+    }
 
     const classification = autoContinue === undefined ? undefined : classifyFailureText(text);
 
@@ -559,7 +572,9 @@ export function startManagedSession(opts: ManagedSessionOptions): SessionHandle 
       attempt,
       producedOutput: false,
       failureHandled: false,
+      interrupted: false,
     };
+    latestTurn = turn;
     // Claim the session before the first await, so anything still streaming from an older
     // turn is a straggler from this instant on, and a synchronous send()/kick sees `busy`.
     latestTurnId = turn.id;
@@ -704,6 +719,7 @@ export function startManagedSession(opts: ManagedSessionOptions): SessionHandle 
         setState('waiting_input');
         return;
       }
+      if (busy && latestTurn !== undefined) latestTurn.interrupted = true;
       await opts.client.interrupt();
     },
     async stop(): Promise<void> {

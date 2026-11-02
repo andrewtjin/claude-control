@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { SessionBusyError, startManagedSession } from './managedSession.js';
 import type { AgentSdkClient, AgentSdkEvent, AgentSdkQueryOptions } from './managedSession.js';
 import type {
@@ -249,6 +249,49 @@ describe('startManagedSession', () => {
     await tick();
     await handle.interrupt();
     expect(counts.interrupt).toBe(1);
+  });
+
+  it('an interrupted turn is not a failure: no failure line, no retry, idle, and a stop ends it done', async () => {
+    // The SDK answers an interrupt by ending the turn with an error result.
+    const gate = deferred<void>();
+    const { client, calls } = fakeClient([
+      async function* (): AsyncGenerator<AgentSdkEvent> {
+        yield { type: 'assistant_text', text: 'working' };
+        await gate.promise;
+        yield { type: 'turn_result', ok: false, summary: '[ede_diagnostic] result_type=user' };
+      },
+    ]);
+    const schedule = vi.fn(() => () => undefined);
+    const handle = startManagedSession({
+      id: 's1',
+      client,
+      prompt: 'go',
+      autoContinue: { schedule },
+    });
+    const events = collectEvents(handle);
+    await tick();
+    expect(handle.getState()).toBe('running');
+
+    const interrupting = handle.interrupt();
+    gate.resolve();
+    await interrupting;
+    await tick();
+
+    expect(handle.getState()).toBe('waiting_input');
+    expect(events.some((e) => e.kind === 'summary' || e.kind === 'milestone')).toBe(false);
+    expect(schedule).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    await handle.stop();
+    expect(handle.getState()).toBe('done');
+  });
+
+  it('a turn that fails on its own is still a failure', async () => {
+    const { client } = fakeClient([[{ type: 'turn_result', ok: false, summary: 'boom' }]]);
+    const handle = startManagedSession({ id: 's1', client, prompt: 'go' });
+    const events = collectEvents(handle);
+    await tick();
+    expect(handle.getState()).toBe('failed');
+    expect(events).toContainEqual({ kind: 'summary', text: 'Session failed: boom' });
   });
 
   it('stop() calls end() and forces a terminal done state even mid-turn', async () => {

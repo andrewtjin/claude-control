@@ -643,6 +643,15 @@ describe('SessionPlanner — quiet mode', () => {
         });
       }
 
+      it('says the session ended when a stop interrupts a turn first (running → waiting_input → done)', () => {
+        const p = new SessionPlanner();
+        p.onStatus(ROUTE, status('starting'), 0, mode, true);
+        p.onStatus(ROUTE, status('running'), 10, mode, true);
+        expect(posted(p.onStatus(ROUTE, status('waiting_input'), 20, mode, true).ops)).toEqual([]);
+        const r = p.onStatus(ROUTE, status('done'), 30, mode, true);
+        expect(posted(r.ops)).toEqual([`${tag}⏹ the session ended before replying`]);
+      });
+
       it('posts no second outcome when the stop lands after the reply', () => {
         const p = new SessionPlanner();
         p.onStatus(ROUTE, status('running'), 0, mode, true);
@@ -663,6 +672,7 @@ describe('SessionPlanner — quiet mode', () => {
       it('posts nothing when an idle session is stopped: its last turn already replied', () => {
         const p = new SessionPlanner();
         p.onStatus(ROUTE, status('running'), 0, mode, true);
+        p.onOutput(ROUTE, output(0, 'summary', 'Session complete: done'), 5, mode, true);
         p.onStatus(ROUTE, status('waiting_input'), 10, mode, true);
         expect(posted(p.onStatus(ROUTE, status('done'), 20, mode, true).ops)).toEqual([]);
       });
@@ -770,6 +780,7 @@ describe('SessionPlanner — quiet mode', () => {
   it('keeps editing a card posted before quiet mode was turned on, adding no message', () => {
     const p = new SessionPlanner({ coalesceWindowMs: 1000 });
     expect(cardSends(p.onStatus(ROUTE, status('running'), 0, 'card', false).ops)).toHaveLength(1);
+    p.onOutput(ROUTE, output(0, 'summary', 'Session complete: done'), 5, 'card', false);
     p.onStatus(ROUTE, status('waiting_input'), 10, 'card', true);
     const later = p.onStatus(ROUTE, status('done'), 5000, 'card', true);
     // The terminal edit lands, so the card never freezes on "running"; nothing new is sent.
