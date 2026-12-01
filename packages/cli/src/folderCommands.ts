@@ -112,7 +112,6 @@ import {
   resumeCommand,
   shellQuote,
   slotName,
-  vscodeProfileName,
   vscodeProfileNames,
   type FolderRuleView,
   type FoldersView,
@@ -737,22 +736,37 @@ function labelNotApplied(
       `${sanitizeForTerminal(result.rule.label)} (--label names a rule only when it creates it).`,
     ...(folder === undefined || wanted === ''
       ? []
-      : [`  Rename it with: cctl folder rename ${shellQuote(folder)} ${shellQuote(wanted)}`]),
+      : [
+          `  Rename it with: cctl folder rename ${wanted.startsWith('-') ? '-- ' : ''}` +
+            `${shellQuote(folder)} ${shellQuote(wanted)}`,
+        ]),
   ];
 }
 
-// The oldest rule keeps a shared VS Code profile name, so a rename onto one could take it over.
-async function refuseTakenProfileName(engine: Engine, folder: string, label: string) {
+// A VS Code profile already set up opens its folder's slot, so a rename must not move one elsewhere.
+async function refuseProfileNameMove(engine: Engine, folder: string, label: string) {
+  const wanted = sanitizeForTerminal(label).trim();
   const rules = await engine.listRules();
   const target = exactFolderRule(canonicalizeCliFolder(folder), rules, process.platform);
-  if (target === undefined) return;
-  const name = vscodeProfileName(sanitizeForTerminal(label).trim());
-  const holder = rules.find((r) => r.id !== target.id && vscodeProfileName(r.label) === name);
-  if (holder !== undefined) {
-    fail(
-      `the folder rule ${sanitizeForTerminal(holder.label)} already gets the VS Code profile ` +
-        `${name}; choose a name that does not reduce to it`,
-    );
+  if (target === undefined || wanted === '' || wanted === target.label) return;
+  const before = vscodeProfileNames(rules);
+  const after = vscodeProfileNames(
+    rules.map((r) => (r.id === target.id ? { ...r, label: wanted } : r)),
+  );
+  const mine = after.get(target.id);
+  for (const r of rules) {
+    if (r.id === target.id) continue;
+    const name = sanitizeForTerminal(r.label);
+    if (after.get(r.id) !== before.get(r.id)) {
+      fail(
+        `renaming would move a VS Code profile name between folders: the folder rule ${name} ` +
+          `would go from ${before.get(r.id)} to ${after.get(r.id)}; rename that rule first, or ` +
+          'choose another name',
+      );
+    }
+    if (after.get(r.id) === mine) {
+      fail(`the folder rule ${name} already gets the VS Code profile ${mine}; choose another name`);
+    }
   }
 }
 
@@ -1234,7 +1248,7 @@ export function buildFolderCommands(program: Command): void {
     )
     .action(async (folderArg: string, label: string) => {
       const engine = buildEngine();
-      await refuseTakenProfileName(engine, folderArg, label);
+      await refuseProfileNameMove(engine, folderArg, label);
       const { rule, from } = await engineCall(() => engine.renameFolderRule(folderArg, label));
       process.stdout.write(describeRename(rule, from, await engine.listRules()) + '\n');
     });
