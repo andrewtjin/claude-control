@@ -625,7 +625,10 @@ describe('cctl folder rename', () => {
       [ruleOn(research), elsewhere('other', { id: 'r2', label: 'gamma-x', createdAtMs: 5 })],
       'gamma x',
     );
-    expect(err).toContain('the folder rule gamma-x would go from cctl-gamma-x to cctl-gamma-x-r2');
+    expect(err).toContain(
+      `the folder rule gamma-x (on ${join(sandbox.root, 'other')}) would go from cctl-gamma-x ` +
+        'to cctl-gamma-x-r2',
+    );
   });
 
   it('refuses renaming away a shared VS Code profile name another rule would inherit', async () => {
@@ -636,7 +639,10 @@ describe('cctl folder rename', () => {
       ],
       'zeta',
     );
-    expect(err).toContain('the folder rule my-app would go from cctl-my-app-r2 to cctl-my-app');
+    expect(err).toContain(
+      `the folder rule my-app (on ${join(sandbox.root, 'other')}) would go from cctl-my-app-r2 ` +
+        'to cctl-my-app',
+    );
   });
 
   it("refuses a name equal to another rule's suffixed VS Code profile", async () => {
@@ -648,7 +654,10 @@ describe('cctl folder rename', () => {
       ],
       'my-app-r2',
     );
-    expect(err).toContain('the folder rule my-app already gets the VS Code profile cctl-my-app-r2');
+    expect(err).toContain(
+      `the folder rule my-app (on ${join(sandbox.root, 'second')}) already gets the VS Code ` +
+        'profile cctl-my-app-r2',
+    );
   });
 
   it('lets a newer rule share a name, since it takes a suffixed VS Code profile', async () => {
