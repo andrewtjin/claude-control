@@ -551,16 +551,15 @@ async function refuseProfileNameMove(engine: Engine, folder: string, label: stri
   const mine = after.get(target.id);
   for (const r of rules) {
     if (r.id === target.id) continue;
-    const name = sanitizeForTerminal(r.label);
+    const name = `the folder rule ${sanitizeForTerminal(r.label)} (on ${foldersOf(r)})`;
     if (after.get(r.id) !== before.get(r.id)) {
       fail(
-        `renaming would move a VS Code profile name between folders: the folder rule ${name} ` +
-          `would go from ${before.get(r.id)} to ${after.get(r.id)}; rename that rule first, or ` +
-          'choose another name',
+        `renaming would move a VS Code profile name between folders: ${name} would go from ` +
+          `${before.get(r.id)} to ${after.get(r.id)}; rename that rule first, or choose another name`,
       );
     }
     if (after.get(r.id) === mine) {
-      fail(`the folder rule ${name} already gets the VS Code profile ${mine}; choose another name`);
+      fail(`${name} already gets the VS Code profile ${mine}; choose another name`);
     }
   }
 }
