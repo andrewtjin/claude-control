@@ -492,17 +492,67 @@ describe('cctl folder rename', () => {
     expect(r.err).toContain('has no folder rule');
   });
 
-  it("refuses a name that would take another rule's VS Code profile, renaming nothing", async () => {
-    const other = ruleOn(join(sandbox.root, 'other'), {
-      id: 'r2',
-      label: 'gamma-x',
-      createdAtMs: 5,
-    });
-    engine.listRules.mockResolvedValue([ruleOn(research), other]);
-    const r = await runCli(['folder', 'rename', research, 'gamma x']);
+  const elsewhere = (name: string, over: Partial<FolderRule>) =>
+    ruleOn(join(sandbox.root, name), over);
+
+  async function refusedRename(rules: FolderRule[], label: string) {
+    engine.listRules.mockResolvedValue(rules);
+    const r = await runCli(['folder', 'rename', research, label]);
     expect(r.exited).toBe(true);
-    expect(r.err).toContain('gamma-x already gets the VS Code profile cctl-gamma-x');
     expect(engine.renameFolderRule).not.toHaveBeenCalled();
+    return r.err;
+  }
+
+  it("refuses a name that would take a newer rule's VS Code profile", async () => {
+    const err = await refusedRename(
+      [ruleOn(research), elsewhere('other', { id: 'r2', label: 'gamma-x', createdAtMs: 5 })],
+      'gamma x',
+    );
+    expect(err).toContain('the folder rule gamma-x would go from cctl-gamma-x to cctl-gamma-x-r2');
+  });
+
+  it('refuses renaming away a shared VS Code profile name another rule would inherit', async () => {
+    const err = await refusedRename(
+      [
+        ruleOn(research, { label: 'my app' }),
+        elsewhere('other', { id: 'r2', label: 'my-app', createdAtMs: 5 }),
+      ],
+      'zeta',
+    );
+    expect(err).toContain('the folder rule my-app would go from cctl-my-app-r2 to cctl-my-app');
+  });
+
+  it("refuses a name equal to another rule's suffixed VS Code profile", async () => {
+    const err = await refusedRename(
+      [
+        elsewhere('first', { id: 'r0', label: 'my app' }),
+        elsewhere('second', { id: 'r2', label: 'my-app', createdAtMs: 5 }),
+        ruleOn(research, { createdAtMs: 9 }),
+      ],
+      'my-app-r2',
+    );
+    expect(err).toContain('the folder rule my-app already gets the VS Code profile cctl-my-app-r2');
+  });
+
+  it('lets a newer rule share a name, since it takes a suffixed VS Code profile', async () => {
+    const renamed = ruleOn(research, { label: 'my app', createdAtMs: 9 });
+    engine.listRules.mockResolvedValue([
+      elsewhere('other', { id: 'r0', label: 'my-app' }),
+      renamed,
+    ]);
+    engine.renameFolderRule.mockResolvedValueOnce({ rule: renamed, from: 'research' });
+    const r = await runCli(['folder', 'rename', research, 'my app']);
+    expect(r.exited).toBe(false);
+    expect(r.out).toContain('cctl where now suggests the VS Code profile cctl-my-app-r1;');
+  });
+
+  it('takes a name that starts with a dash after --', async () => {
+    const renamed = ruleOn(research, { label: '-y' });
+    engine.listRules.mockResolvedValue([ruleOn(research)]);
+    engine.renameFolderRule.mockResolvedValueOnce({ rule: renamed, from: 'research' });
+    const r = await runCli(['folder', 'rename', '--', research, '-y']);
+    expect(r.exited).toBe(false);
+    expect(engine.renameFolderRule).toHaveBeenCalledWith(research, '-y');
   });
 
   it('says so when the rule already has the name', async () => {
@@ -1848,5 +1898,10 @@ describe('cctl folder include --label', () => {
   it('says nothing when the label matches the rule once trimmed', async () => {
     const r = await includeWithLabel('  research  ');
     expect(r.out).not.toContain('--label');
+  });
+
+  it('ends options before a suggested name that starts with a dash', async () => {
+    const r = await includeWithLabel('-y');
+    expect(r.out).toContain(`cctl folder rename -- ${shellQuote(research)} ${shellQuote('-y')}`);
   });
 });
