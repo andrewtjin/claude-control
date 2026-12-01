@@ -1176,7 +1176,7 @@ describe('renameFolderRule', () => {
     const before = (await h.engine.excludeInFolder(work, [D.id])).rule;
     await runSession(h, work, 7777);
 
-    const res = await h.engine.renameFolderRule(work, '  Re‮search\n  ');
+    const res = await h.engine.renameFolderRule(work, '  Re\u202esearch\n  ');
 
     expect(res.from).toBe(work);
     const after = { ...before, label: 'Research', updatedAtMs: res.rule.updatedAtMs };
@@ -1209,7 +1209,7 @@ describe('renameFolderRule', () => {
     await h.engine.includeInFolder(work, [A.id]);
     const rules = await h.engine.listRules();
 
-    const err = await refusal(h.engine.renameFolderRule(work, ' \u001b‮ '));
+    const err = await refusal(h.engine.renameFolderRule(work, ' \u001b\u202e '));
 
     expect(err.code).toBe('label_empty');
     expect(await h.engine.listRules()).toEqual(rules);
