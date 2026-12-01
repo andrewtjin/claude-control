@@ -86,6 +86,7 @@ import {
   renderReservedAccounts,
   renderWhere,
   nothingUsableReason,
+  shellQuote,
   vscodeProfileNames,
   type FolderRuleView,
   type GlobalSlotView,
@@ -522,10 +523,31 @@ function labelNotApplied(
   label: string | undefined,
 ): string[] {
   if (label === undefined || result.created || label === result.rule.label) return [];
+  const folder = result.rule.folders[0];
   return [
     `  --label was not applied: the rule already exists and keeps its label ` +
       `${sanitizeForTerminal(result.rule.label)} (--label names a rule only when it creates it).`,
+    ...(folder === undefined
+      ? []
+      : [`  Rename it with: cctl folder rename ${shellQuote(folder)} ${shellQuote(label)}`]),
   ];
+}
+
+// A VS Code profile set up under the old name keeps working: it points at the rule's profile by id.
+function describeRename(rule: FolderRule, from: string, rules: readonly FolderRule[]): string {
+  const now = vscodeProfileNames(rules).get(rule.id);
+  const was = vscodeProfileNames(
+    rules.map((r) => (r.id === rule.id ? { ...r, label: from } : r)),
+  ).get(rule.id);
+  return [
+    `Renamed the folder rule ${sanitizeForTerminal(from)} to ${sanitizeForTerminal(rule.label)}.`,
+    ...(now === was
+      ? []
+      : [
+          `  cctl where now suggests the VS Code profile ${now}; one already set up as ${was} ` +
+            'keeps working.',
+        ]),
+  ].join('\n');
 }
 
 /** A VS Code profile name as an optional field: present only when there is one. */
@@ -908,6 +930,17 @@ export function buildFolderCommands(program: Command): void {
         await reconcileFolderGuard(engine, defaultPaths());
       },
     );
+
+  folder
+    .command('rename <folder> <label>')
+    .description(
+      "change the name a folder's rule is shown by; its accounts, slot and memory stay as they are",
+    )
+    .action(async (folderArg: string, label: string) => {
+      const engine = buildEngine();
+      const { rule, from } = await engineCall(() => engine.renameFolderRule(folderArg, label));
+      process.stdout.write(describeRename(rule, from, await engine.listRules()) + '\n');
+    });
 
   // -------------------------------------------------------------------------
   // folders

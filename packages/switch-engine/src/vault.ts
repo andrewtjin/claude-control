@@ -1403,6 +1403,17 @@ export class Vault {
     );
   }
 
+  async renameRule(ruleId: string, label: string): Promise<FolderRule> {
+    const next = sanitizeTerminalText(label).trim();
+    if (next === '') throw new VaultError('a label cannot be empty');
+    const st = await this.loadState();
+    const rule = this.mustRule(st, ruleId);
+    rule.label = next;
+    rule.updatedAtMs = this.clock();
+    await this.saveRules(st);
+    return rule;
+  }
+
   /** Remove another (already-canonical) folder from a rule, compared by key. A rule left with no
    *  folders stays in place — removing it is {@link removeRule}, a separate decision. */
   async removeFolderFromRule(ruleId: string, folder: string): Promise<FolderRule> {

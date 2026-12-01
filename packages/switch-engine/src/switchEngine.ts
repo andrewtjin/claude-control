@@ -1317,6 +1317,24 @@ export class SwitchEngine {
     });
   }
 
+  async renameFolderRule(
+    folder: string,
+    label: string,
+  ): Promise<{ rule: FolderRule; from: string }> {
+    const canonicalFolder = this.canonicalizeBindFolder(folder);
+    return this.withCredentialLock(async () => {
+      const picture = await this.vault.readPicture();
+      const rule = exactFolderRule(canonicalFolder, picture.rules, this.platform);
+      if (rule === undefined) {
+        throw new RefreshError(`"${canonicalFolder}" has no folder rule`, 'not_ruled');
+      }
+      const renamed = await this.vault.renameRule(rule.id, label);
+      // The guard's decision text names the rule by its label.
+      await this.writeSnapshotLocked();
+      return { rule: renamed, from: rule.label };
+    });
+  }
+
   /**
    * Remove accounts from a folder's rule, or the rule itself.
    *

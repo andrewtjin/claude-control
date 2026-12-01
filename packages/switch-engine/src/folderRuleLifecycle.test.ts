@@ -1167,6 +1167,55 @@ describe('resetFolder — removing named accounts', () => {
   });
 });
 
+describe('renameFolderRule', () => {
+  it('changes only the label, even while a session runs, and the guard shows it at once', async () => {
+    const h = await harness();
+    const { A, B, D } = await seed(h);
+    const work = await h.folder('work');
+    await h.engine.includeInFolder(work, [A.id, B.id]);
+    const before = (await h.engine.excludeInFolder(work, [D.id])).rule;
+    await runSession(h, work, 7777);
+
+    const res = await h.engine.renameFolderRule(work, '  Re\u202esearch\n  ');
+
+    expect(res.from).toBe(work);
+    const after = { ...before, label: 'Research', updatedAtMs: res.rule.updatedAtMs };
+    expect(res.rule).toEqual(after);
+    expect(await h.engine.listRules()).toEqual([after]);
+    expect(await liveIn(h, before.id)).toBe('A');
+    expect((await snapshotOf(h)).groups[0]!.label).toBe('Research');
+    expect((await h.engine.getGuardSnapshotFreshness()).fresh).toBe(true);
+  });
+
+  it('refuses a folder with no rule of its own, a subfolder of a ruled one included', async () => {
+    const h = await harness();
+    const { A } = await seed(h);
+    const work = await h.folder('work');
+    const sub = await h.folder(join('work', 'sub'));
+    await h.engine.includeInFolder(work, [A.id]);
+    const rules = await h.engine.listRules();
+
+    const err = await refusal(h.engine.renameFolderRule(sub, 'Research'));
+
+    expect(err.code).toBe('not_ruled');
+    expect(err.message).toContain(sub);
+    expect(await h.engine.listRules()).toEqual(rules);
+  });
+
+  it('refuses a label with nothing printable in it', async () => {
+    const h = await harness();
+    const { A } = await seed(h);
+    const work = await h.folder('work');
+    await h.engine.includeInFolder(work, [A.id]);
+    const rules = await h.engine.listRules();
+
+    const err = await refusal(h.engine.renameFolderRule(work, ' \u001b\u202e '));
+
+    expect(err.message).toContain('a label cannot be empty');
+    expect(await h.engine.listRules()).toEqual(rules);
+  });
+});
+
 describe('activate — which slot may hold whom', () => {
   it('never puts a reserved account in the global slot, writing nothing', async () => {
     const h = await harness();

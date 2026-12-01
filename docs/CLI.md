@@ -81,6 +81,7 @@ cctl folder exclude <folder> <account>[,<account>...]   # keep a folder off some
 cctl folder exclude <folder> <accounts> --force         # ...even if that empties its slot while sessions run
 cctl folder reset <folder> <account>[,<account>...]     # take accounts back out of a folder's rule
 cctl folder reset <folder>                              # remove the folder's rule entirely
+cctl folder rename <folder> <name>                      # change the name the folder's rule is shown by
 cctl folders                                            # every rule: includes, excludes, live account, pool
 ```
 
@@ -104,6 +105,10 @@ Every change says what it did:
   the rule: its included accounts return to the shared pool (unless another folder also
   includes them), its profile's live login is cleared (the profile dir is kept for history),
   and the folder goes back to the global slot, or to a parent folder's rule.
+- `rename` changes only the rule's name, even while sessions run under the folder. Name
+  the folder the rule was made on (`cctl folders` lists them); a subfolder has no rule of
+  its own to rename. The VS Code profile `cctl where` suggests follows the name, and one
+  already set up under the old name keeps working.
 
 Several folders may include the same account: they share it, and it is live in at most one
 of them at a time. A folder that only excludes still gets its own slot, so it can avoid the
