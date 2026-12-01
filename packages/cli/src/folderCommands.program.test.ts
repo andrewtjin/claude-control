@@ -29,6 +29,7 @@ import { BIND_GUARD_MARKER, Store } from '@claude-control/daemon';
 import { backgroundHostOptions, createClaudeBackgroundHost } from './backgroundHost.js';
 import { buildProgram } from './program.js';
 import { reconcileFolderGuard, slotName } from './folderCommands.js';
+import { shellQuote, vscodeProfileName } from './folderRender.js';
 import { CliFailure, daemonDbPath, reportFatal } from './context.js';
 import type { SettingsReport } from './settings.js';
 
@@ -75,6 +76,7 @@ const engine = vi.hoisted(() => ({
   includeInFolder: vi.fn(),
   excludeInFolder: vi.fn(),
   resetFolder: vi.fn(),
+  renameFolderRule: vi.fn(),
   ensureRuleLive: vi.fn(),
   activate: vi.fn((id: string): Promise<ActivateResult> =>
     Promise.reject(new Error(`activate(${id})`)),
@@ -569,6 +571,40 @@ describe('cctl folder reset', () => {
       new RefreshError(`"${research}" has no folder rule`, 'not_ruled'),
     );
     const r = await runCli(['folder', 'reset', research]);
+    expect(r.exited).toBe(true);
+    expect(r.err).toContain('has no folder rule');
+  });
+});
+
+describe('cctl folder rename', () => {
+  it('reports the old and new name, and the VS Code profile cctl where now suggests', async () => {
+    const renamed = ruleOn(research, { label: 'Research' });
+    engine.renameFolderRule.mockResolvedValueOnce({ rule: renamed, from: research });
+    engine.listRules.mockResolvedValue([renamed]);
+    const r = await runCli(['folder', 'rename', research, 'Research']);
+    expect(r.exited).toBe(false);
+    expect(engine.renameFolderRule).toHaveBeenCalledWith(research, 'Research');
+    expect(r.out).toContain(`Renamed the folder rule ${research} to Research.`);
+    expect(r.out).toContain(
+      `cctl where now suggests the VS Code profile cctl-Research; one already set up as ` +
+        `${vscodeProfileName(research)} keeps working.`,
+    );
+  });
+
+  it('says nothing about VS Code when the suggested profile stays the same', async () => {
+    const renamed = ruleOn(research, { label: 'my app' });
+    engine.renameFolderRule.mockResolvedValueOnce({ rule: renamed, from: 'my-app' });
+    engine.listRules.mockResolvedValue([renamed]);
+    const r = await runCli(['folder', 'rename', research, 'my app']);
+    expect(r.out).toContain('Renamed the folder rule my-app to my app.');
+    expect(r.out).not.toContain('VS Code');
+  });
+
+  it('surfaces a refusal to rename a folder with no rule', async () => {
+    engine.renameFolderRule.mockRejectedValueOnce(
+      new RefreshError(`"${research}" has no folder rule`, 'not_ruled'),
+    );
+    const r = await runCli(['folder', 'rename', research, 'Research']);
     expect(r.exited).toBe(true);
     expect(r.err).toContain('has no folder rule');
   });
@@ -2042,6 +2078,7 @@ describe('cctl folder include --label', () => {
     expect(r.exited).toBe(false);
     expect(r.out).toContain('--label');
     expect(r.out).toContain('research');
+    expect(r.out).toContain(`cctl folder rename ${shellQuote(research)} ${shellQuote('renamed')}`);
   });
 });
 

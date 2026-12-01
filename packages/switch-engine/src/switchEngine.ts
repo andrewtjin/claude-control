@@ -4121,6 +4121,23 @@ export class SwitchEngine {
     return this.resetScope({ kind: 'folder', folder }, accountIds, opts);
   }
 
+  async renameFolderRule(
+    folder: string,
+    label: string,
+  ): Promise<{ rule: FolderRule; from: string }> {
+    const scope = this.canonicalizeEditScope({ kind: 'folder', folder });
+    return this.withCredentialLock(async () => {
+      const rule = this.exactScopeRule(scope, (await this.vault.readPicture()).rules);
+      if (rule === undefined) {
+        throw new RefreshError(`"${scope.folder}" has no folder rule`, 'not_ruled');
+      }
+      const renamed = await this.vault.renameRule(rule.id, label);
+      // The guard's decision text names the rule by its label.
+      await this.writeSnapshotLocked();
+      return { rule: renamed, from: rule.label };
+    });
+  }
+
   /** {@link resetFolder} for the rule of a session alias in one exact folder (see
    *  {@link includeInAlias}): drop named accounts from it, or remove it entirely. */
   async resetAlias(
