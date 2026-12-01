@@ -4125,15 +4125,17 @@ export class SwitchEngine {
     folder: string,
     label: string,
   ): Promise<{ rule: FolderRule; from: string }> {
-    const scope = this.canonicalizeEditScope({ kind: 'folder', folder });
+    // A rule outlives its folder being deleted, as reset allows.
+    const canonical = this.canonicalizeBindFolder(folder, { mustExist: false });
     return this.withCredentialLock(async () => {
-      const rule = this.exactScopeRule(scope, (await this.vault.readPicture()).rules);
+      const picture = await this.vault.readPicture();
+      const rule = exactFolderRule(canonical, picture.rules, this.platform);
       if (rule === undefined) {
-        throw new RefreshError(`"${scope.folder}" has no folder rule`, 'not_ruled');
+        throw new RefreshError(`"${canonical}" has no folder rule`, 'not_ruled');
       }
       const renamed = await this.vault.renameRule(rule.id, label);
-      // The guard's decision text names the rule by its label.
-      await this.writeSnapshotLocked();
+      // The snapshot carries the label, so its freshness check reads a stale one as out of date.
+      if (renamed.label !== rule.label) await this.writeSnapshotLocked();
       return { rule: renamed, from: rule.label };
     });
   }

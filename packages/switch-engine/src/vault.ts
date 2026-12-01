@@ -1974,6 +1974,7 @@ export class Vault {
     if (next === '') throw new VaultError('a label cannot be empty', { code: 'label_empty' });
     const st = await this.loadState();
     const rule = this.mustRule(st, ruleId);
+    if (rule.label === next) return rule;
     rule.label = next;
     rule.updatedAtMs = this.clock();
     await this.saveRules(st);
