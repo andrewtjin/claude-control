@@ -491,6 +491,29 @@ describe('cctl folder rename', () => {
     expect(r.exited).toBe(true);
     expect(r.err).toContain('has no folder rule');
   });
+
+  it("refuses a name that would take another rule's VS Code profile, renaming nothing", async () => {
+    const other = ruleOn(join(sandbox.root, 'other'), {
+      id: 'r2',
+      label: 'gamma-x',
+      createdAtMs: 5,
+    });
+    engine.listRules.mockResolvedValue([ruleOn(research), other]);
+    const r = await runCli(['folder', 'rename', research, 'gamma x']);
+    expect(r.exited).toBe(true);
+    expect(r.err).toContain('gamma-x already gets the VS Code profile cctl-gamma-x');
+    expect(engine.renameFolderRule).not.toHaveBeenCalled();
+  });
+
+  it('says so when the rule already has the name', async () => {
+    const rule = ruleOn(research, { label: 'Research' });
+    engine.listRules.mockResolvedValue([rule]);
+    engine.renameFolderRule.mockResolvedValueOnce({ rule, from: 'Research' });
+    const r = await runCli(['folder', 'rename', research, 'Research']);
+    expect(r.exited).toBe(false);
+    expect(r.out).toContain('The folder rule is already named Research.');
+    expect(r.out).not.toContain('Renamed');
+  });
 });
 
 describe('cctl folders', () => {
@@ -1793,7 +1816,7 @@ describe('rule change reports say why a slot has nothing usable', () => {
 });
 
 describe('cctl folder include --label', () => {
-  it('says the label was not applied when the folder already has a rule', async () => {
+  async function includeWithLabel(label: string) {
     const rule = ruleOn(research, { include: ['e'] });
     engine.includeInFolder.mockResolvedValueOnce({
       rule: { ...rule, include: ['e', 'b'] },
@@ -1805,10 +1828,25 @@ describe('cctl folder include --label', () => {
       runningSessions: [],
     });
     engine.listRules.mockResolvedValue([rule]);
-    const r = await runCli(['folder', 'include', research, 'B', '--label', 'renamed']);
+    return runCli(['folder', 'include', research, 'B', '--label', label]);
+  }
+
+  it('says the label was not applied when the folder already has a rule', async () => {
+    const r = await includeWithLabel('renamed');
     expect(r.exited).toBe(false);
     expect(r.out).toContain('--label');
     expect(r.out).toContain('research');
     expect(r.out).toContain(`cctl folder rename ${shellQuote(research)} ${shellQuote('renamed')}`);
+  });
+
+  it('suggests the name as it would be stored, never the raw control characters', async () => {
+    const r = await includeWithLabel('Re\u001b]0;x\u0007\u202enamed');
+    expect(r.out).toContain(`${shellQuote(research)} ${shellQuote('Re]0;xnamed')}`);
+    for (const raw of ['\u001b', '\u0007', '\u202e']) expect(r.out).not.toContain(raw);
+  });
+
+  it('says nothing when the label matches the rule once trimmed', async () => {
+    const r = await includeWithLabel('  research  ');
+    expect(r.out).not.toContain('--label');
   });
 });

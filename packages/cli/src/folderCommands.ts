@@ -87,6 +87,7 @@ import {
   renderWhere,
   nothingUsableReason,
   shellQuote,
+  vscodeProfileName,
   vscodeProfileNames,
   type FolderRuleView,
   type GlobalSlotView,
@@ -522,19 +523,39 @@ function labelNotApplied(
   result: { created: boolean; rule: FolderRule },
   label: string | undefined,
 ): string[] {
-  if (label === undefined || result.created || label === result.rule.label) return [];
+  if (label === undefined || result.created) return [];
+  const wanted = sanitizeForTerminal(label).trim();
+  if (wanted === result.rule.label) return [];
   const folder = result.rule.folders[0];
   return [
     `  --label was not applied: the rule already exists and keeps its label ` +
       `${sanitizeForTerminal(result.rule.label)} (--label names a rule only when it creates it).`,
-    ...(folder === undefined
+    ...(folder === undefined || wanted === ''
       ? []
-      : [`  Rename it with: cctl folder rename ${shellQuote(folder)} ${shellQuote(label)}`]),
+      : [`  Rename it with: cctl folder rename ${shellQuote(folder)} ${shellQuote(wanted)}`]),
   ];
+}
+
+// The oldest rule keeps a shared VS Code profile name, so a rename onto one could take it over.
+async function refuseTakenProfileName(engine: Engine, folder: string, label: string) {
+  const rules = await engine.listRules();
+  const target = exactFolderRule(canonicalizeCliFolder(folder), rules, process.platform);
+  if (target === undefined) return;
+  const name = vscodeProfileName(sanitizeForTerminal(label).trim());
+  const holder = rules.find((r) => r.id !== target.id && vscodeProfileName(r.label) === name);
+  if (holder !== undefined) {
+    fail(
+      `the folder rule ${sanitizeForTerminal(holder.label)} already gets the VS Code profile ` +
+        `${name}; choose a name that does not reduce to it`,
+    );
+  }
 }
 
 // A VS Code profile set up under the old name keeps working: it points at the rule's profile by id.
 function describeRename(rule: FolderRule, from: string, rules: readonly FolderRule[]): string {
+  if (rule.label === from) {
+    return `The folder rule is already named ${sanitizeForTerminal(rule.label)}.`;
+  }
   const now = vscodeProfileNames(rules).get(rule.id);
   const was = vscodeProfileNames(
     rules.map((r) => (r.id === rule.id ? { ...r, label: from } : r)),
@@ -829,7 +850,7 @@ export function buildFolderCommands(program: Command): void {
   const folder = program
     .command('folder')
     .description(
-      'give a folder (and everything under it) its own rule over the shared pool: include, exclude, reset',
+      'give a folder (and everything under it) its own rule over the shared pool: include, exclude, reset, rename',
     );
 
   // -------------------------------------------------------------------------
@@ -938,6 +959,7 @@ export function buildFolderCommands(program: Command): void {
     )
     .action(async (folderArg: string, label: string) => {
       const engine = buildEngine();
+      await refuseTakenProfileName(engine, folderArg, label);
       const { rule, from } = await engineCall(() => engine.renameFolderRule(folderArg, label));
       process.stdout.write(describeRename(rule, from, await engine.listRules()) + '\n');
     });

@@ -105,10 +105,11 @@ Every change says what it did:
   the rule: its included accounts return to the shared pool (unless another folder also
   includes them), its profile's live login is cleared (the profile dir is kept for history),
   and the folder goes back to the global slot, or to a parent folder's rule.
-- `rename` changes only the rule's name, even while sessions run under the folder. Name
-  the folder the rule was made on (`cctl folders` lists them); a subfolder has no rule of
-  its own to rename. The VS Code profile `cctl where` suggests follows the name, and one
-  already set up under the old name keeps working.
+- `rename` changes only the rule's name, even while sessions run under the folder or after
+  the folder was deleted. Name the folder the rule was made on (`cctl folders` lists them);
+  a subfolder has no rule of its own to rename. The VS Code profile `cctl where` suggests
+  follows the name, and one already set up under the old name keeps working. A name whose
+  VS Code profile another rule already gets is refused.
 
 Several folders may include the same account: they share it, and it is live in at most one
 of them at a time. A folder that only excludes still gets its own slot, so it can avoid the

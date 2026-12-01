@@ -1214,6 +1214,31 @@ describe('renameFolderRule', () => {
     expect(err.message).toContain('a label cannot be empty');
     expect(await h.engine.listRules()).toEqual(rules);
   });
+
+  it('renames the rule of a folder that has since been deleted', async () => {
+    const h = await harness();
+    const { A } = await seed(h);
+    const work = await h.folder('work');
+    await h.engine.includeInFolder(work, [A.id]);
+    await rm(work, { recursive: true, force: true });
+
+    const res = await h.engine.renameFolderRule(work, 'Research');
+
+    expect(res.rule.label).toBe('Research');
+  });
+
+  it('writes nothing when the rule already has the name', async () => {
+    const h = await harness();
+    const { A } = await seed(h);
+    const work = await h.folder('work');
+    await h.engine.includeInFolder(work, [A.id], { label: 'Research' });
+    const generation = await h.vault.getRulesGeneration();
+
+    const res = await h.engine.renameFolderRule(work, ' Research ');
+
+    expect(res).toMatchObject({ from: 'Research', rule: { label: 'Research' } });
+    expect(await h.vault.getRulesGeneration()).toBe(generation);
+  });
 });
 
 describe('activate — which slot may hold whom', () => {
