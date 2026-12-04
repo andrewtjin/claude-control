@@ -315,8 +315,8 @@ const API_ERROR_CARD_COOLDOWN_MS = 5 * 60_000;
  *  command (a build, a long test run), not just the approval round-trip. */
 const OUTPUT_WATCH_TTL_MS = 10 * 60_000;
 
-// A hook handled later keeps its steering queued: its forwarder would give up before the reply.
-const STEERING_REPLY_MARGIN_MS = 100;
+// A hook handled later than this is answered after its forwarder has given up on the reply.
+const LATE_REPLY_MARGIN_MS = 100;
 
 /** Upper bound on armed output watches — each remote allow arms exactly one, so hitting this
  *  means watches are leaking (tools approved but never completing); oldest are dropped. */
@@ -1423,7 +1423,7 @@ export class HookReceiver {
     this.noteSessionSighting(body);
 
     if (event === this.eventNames.permissionRequest) {
-      this.handlePermissionRequest(body, res, event);
+      this.handlePermissionRequest(body, res, event, respondBy);
       return;
     }
     if (event === this.eventNames.stop) {
@@ -1478,6 +1478,7 @@ export class HookReceiver {
     body: Record<string, unknown>,
     res: ServerResponse,
     event: string,
+    respondBy: number | undefined,
   ): void {
     // The CLI names the tool `tool_name` and carries its arguments in `tool_input`; it sends
     // NO requestId of its own, so the daemon mints one (its only job is correlating our
@@ -1509,6 +1510,12 @@ export class HookReceiver {
         { sessionId, tool },
         'permission hook from a managed session; neutral answer (SDK gate owns the decision)',
       );
+      this.respond(res, 200, {});
+      return;
+    }
+    // The terminal already shows this prompt, so a phone card for it would answer nothing.
+    if (!this.replyInTime(respondBy)) {
+      this.logger.info({ sessionId, tool }, 'permission hook arrived after its forwarder gave up');
       this.respond(res, 200, {});
       return;
     }
@@ -2033,7 +2040,7 @@ export class HookReceiver {
   }
 
   private replyInTime(respondBy: number | undefined): boolean {
-    return respondBy === undefined || this.clock() < respondBy - STEERING_REPLY_MARGIN_MS;
+    return respondBy === undefined || this.clock() < respondBy - LATE_REPLY_MARGIN_MS;
   }
 
   // Early headers tell the forwarder this answer is held, which lifts its deadline.
