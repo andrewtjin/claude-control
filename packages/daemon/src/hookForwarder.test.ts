@@ -392,6 +392,17 @@ describe('hook forwarder script', () => {
       expect(existsSync(noticePath())).toBe(false);
     }, 15_000);
 
+    it('a refused connect to a daemon running as another user keeps its endpoint and stays silent', async () => {
+      // Signalling it fails with EPERM, as an elevated daemon does for a hook that is not.
+      const { server, port } = await startServer('unused');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const pid = process.platform === 'win32' ? 4 : 1;
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid });
+      expect(await runForwarder(scriptPath, PROMPT)).toEqual(silent);
+      expect(existsSync(hookEndpointPath(dataDir))).toBe(true);
+      expect(existsSync(noticePath())).toBe(false);
+    }, 15_000);
+
     it('a refused connect to a daemon whose process is gone → the notice, and the endpoint is removed', async () => {
       const { server, port } = await startServer('unused');
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -457,6 +468,7 @@ describe('hook forwarder script', () => {
     let stallNextHook: boolean;
     let stallInSteering: boolean;
     let stallOnEmit: string | undefined;
+    let throwOnEmit: string | undefined;
     let clockOffsetMs: number;
     // Blocks the receiver's loop the way a slow poll phase or a starved daemon does.
     const stall = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -468,12 +480,14 @@ describe('hook forwarder script', () => {
       stallNextHook = false;
       stallInSteering = false;
       stallOnEmit = undefined;
+      throwOnEmit = undefined;
       clockOffsetMs = 0;
       receiver = new HookReceiver({
         store,
         secret: 'shh',
         emit: (draft) => {
           if (draft.type === stallOnEmit) stall(700);
+          if (draft.type === throwOnEmit) throw new Error('emit failed');
           emitted.push(draft);
         },
         daemonId: () => 'daemon-1',
@@ -534,6 +548,15 @@ describe('hook forwarder script', () => {
         expect(queued.size).toBe(0);
       }, 30_000);
     }
+
+    it('a daemon error after it claimed the reply still ends the hook', async () => {
+      throwOnEmit = 'permission.request';
+      const payload =
+        '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}';
+      const result = await runTimed(scriptPath, payload);
+      expect(result.code).toBe(0);
+      expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+    }, 30_000);
 
     it('a wall clock set back does not make a late hook look in time', async () => {
       clockOffsetMs = -10_000;
