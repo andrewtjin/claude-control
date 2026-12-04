@@ -2094,6 +2094,13 @@ export class Daemon {
         ? `until it resets in ${humanizeDuration(judged.backAt - now)}`
         : 'until it resets';
     // Named by folder, not the rule label: the folder is what the operator acts on.
+    if (rule.fallback === false) {
+      return (
+        `${folderNameOf(rule)} account ${live.label} is out of quota ${resetText}; its fallback ` +
+        'is off, so it waits; a shared account still runs there by hand: ' +
+        'cctl switch <account> --folder <folder>'
+      );
+    }
     return (
       `${folderNameOf(rule)} account ${live.label} is out of quota ${resetText}, and nothing else ` +
       'in its pool is free to take over; it waits for an account to free up or reset'

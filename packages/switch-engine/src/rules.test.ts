@@ -318,6 +318,45 @@ describe('include / exclude / remove — moving rows between the two files', () 
   });
 });
 
+describe('fallback switch on a rule', () => {
+  it('turns fallback off and on, writing the field only while it is off', async () => {
+    const { v, rulesPath } = await vaultAt();
+    const home = await v.addAccount('home', bundle('h'));
+    const rule = await v.createRule({ folders: ['C:\\work'], include: [home.id] });
+
+    expect((await v.setRuleFallback(rule.id, false)).fallback).toBe(false);
+    expect((await v.getRule(rule.id))?.fallback).toBe(false);
+    expect(((await readJson(rulesPath)).rules as Record<string, unknown>[])[0]!.fallback).toBe(
+      false,
+    );
+
+    expect((await v.setRuleFallback(rule.id, true)).fallback).toBeUndefined();
+    expect('fallback' in ((await readJson(rulesPath)).rules as object[])[0]!).toBe(false);
+  });
+
+  it('refuses fallback off on a rule with no account of its own to stay on', async () => {
+    const { v } = await vaultAt();
+    const other = await v.addAccount('other', bundle('o'));
+    const rule = await v.createRule({ folders: ['C:\\work'], exclude: [other.id] });
+    await expect(v.setRuleFallback(rule.id, false)).rejects.toThrow(/no account of its own/);
+    expect((await v.getRule(rule.id))?.fallback).toBeUndefined();
+  });
+
+  it('drops fallback off with the last included account, which leaves the rule nothing to stay on', async () => {
+    const { v } = await vaultAt();
+    const home = await v.addAccount('home', bundle('h'));
+    const other = await v.addAccount('other', bundle('o'));
+    const rule = await v.createRule({
+      folders: ['C:\\work'],
+      include: [home.id],
+      exclude: [other.id],
+    });
+    await v.setRuleFallback(rule.id, false);
+    expect((await v.removeFromRule(rule.id, [home.id])).rule.fallback).toBeUndefined();
+    expect((await v.getRule(rule.id))?.fallback).toBeUndefined();
+  });
+});
+
 describe('crash-safe order between the two files', () => {
   it('a reservation interrupted after groups.json: the row in both files reads as reserved', async () => {
     const { v, accountsPath } = await vaultAt();
@@ -583,6 +622,13 @@ describe('strict validation of a schema-2 groups.json fails CLOSED, naming the f
   it('accepts a well-formed file', async () => {
     const { v } = await withRulesFile(file());
     expect((await v.listRules()).map((r) => r.id)).toEqual(['r1']);
+  });
+
+  it('reads fallback off, and refuses any other fallback value', async () => {
+    const { v } = await withRulesFile(file({ rules: [rule({ fallback: false })] }));
+    expect((await v.listRules())[0]!.fallback).toBe(false);
+    await expectRefusal(file({ rules: [rule({ fallback: true })] }), /fallback/);
+    await expectRefusal(file({ rules: [rule({ fallback: 'off' })] }), /fallback/);
   });
 
   it('refuses an unsupported schemaVersion', () =>

@@ -164,6 +164,7 @@ interface TestGroup {
   aliases?: { folder: string; alias: string }[];
   /** Makes it a parallel session (default none). */
   lease?: SessionLease;
+  fallback?: false;
 }
 
 /** The rule a {@link TestGroup} fixture stands for. */
@@ -174,6 +175,7 @@ function ruleOf(g: TestGroup): FolderRule {
     folders: g.folders,
     include: g.members.map((m) => m.id),
     exclude: g.exclude ?? [],
+    ...(g.fallback === false ? { fallback: false as const } : {}),
     ...(g.aliases !== undefined ? { aliases: g.aliases } : {}),
     activeId: g.activeId,
     createdAtMs: g.createdAtMs,
@@ -1458,6 +1460,38 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
     rig.poller.repollNow('m1');
     await waitFor(() => hopsIn(controls, ruleSlotId('g1')).length >= 1);
     expect(hopsIn(controls, ruleSlotId('g1'))).toEqual(['s2']);
+  });
+
+  it('with fallback off never moves onto a shared account, and says how to switch one in by hand', async () => {
+    const m1 = view('m1', 'Inc One', 'g1');
+    const s1 = view('s1', 'Shared One');
+    const s2 = view('s2', 'Shared Two');
+    const controls = fakeEngine({
+      accounts: [s1, s2, m1],
+      groups: [{ ...folderRule('g1', 'C:/work', [m1], 'm1'), fallback: false }],
+      live: new Map<SlotId, string | null>([
+        ['global', 's1'],
+        [ruleSlotId('g1'), 'm1'],
+      ]),
+    });
+    const bodies: Record<string, unknown> = { s1: healthyIn(30), s2: healthyIn(2), m1: SPENT };
+    const rig = await createRig({
+      controls,
+      bodyFor: (id) => bodies[id],
+      withAutoSwitcher: true,
+      slotAlertWindowMs: 60 * 60_000,
+      pollIntervalMs: 25,
+    });
+    await rig.start();
+    await waitFor(() => slotAlerts(rig.relay).some((a) => a.body.startsWith('C:/work')));
+    await cycles(rig, 2);
+    expect(hopsIn(controls, ruleSlotId('g1'))).toEqual([]);
+    const alert = slotAlerts(rig.relay).find((a) => a.body.startsWith('C:/work'));
+    expect(alert?.body).toContain('C:/work account Inc One is out of quota');
+    expect(alert?.body).toContain(
+      'its fallback is off, so it waits; a shared account still runs there by hand: ' +
+        'cctl switch <account> --folder <folder>',
+    );
   });
 
   it('returns to the included account once it can take work again, with the reason on the notice', async () => {

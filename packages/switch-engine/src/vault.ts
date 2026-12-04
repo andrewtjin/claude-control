@@ -567,6 +567,9 @@ function validateRulesFile(
     if (activeId !== null && (typeof activeId !== 'string' || activeId === '')) {
       throw new VaultError(`${where} (${r.id}) activeId is not an account id or null`);
     }
+    if (r.fallback !== undefined && r.fallback !== false) {
+      throw new VaultError(`${where} (${r.id}) fallback is not false`);
+    }
     // A hand-edited origin that is not a uuid could never match a file's; refused like any other
     // malformed field rather than carried as a key no import could name.
     const origin = r.origin;
@@ -603,6 +606,8 @@ function validateRulesFile(
       ...(aliases.length > 0 ? { aliases } : {}),
       include,
       exclude,
+      // Written only while off, so a rule with fallback on keeps the older file shape.
+      ...(r.fallback === false ? { fallback: false as const } : {}),
       activeId,
       createdAtMs: r.createdAtMs,
       updatedAtMs: r.updatedAtMs,
@@ -1011,6 +1016,8 @@ const RULE_KEYS: ReadonlySet<string> = new Set([
   'aliases',
   'include',
   'exclude',
+  // Owned like `aliases`: turning fallback back on must never restore it from the extras.
+  'fallback',
   'activeId',
   'createdAtMs',
   'updatedAtMs',
@@ -1286,6 +1293,11 @@ function collectDedupe(report: DedupeReport, removed: Set<string>, result: Dedup
  *  global pool under another name. Mutations dissolve such a rule instead of writing it. */
 function ruleIsEmpty(rule: Pick<FolderRule, 'include' | 'exclude'>): boolean {
   return rule.include.length === 0 && rule.exclude.length === 0;
+}
+
+// Fallback off with no include left would hold the slot empty for good.
+function dropFallbackWithNoIncludes(rule: FolderRule): void {
+  if (rule.include.length === 0) delete rule.fallback;
 }
 
 export class Vault {
@@ -1894,6 +1906,7 @@ export class Vault {
     }
     rule.include = include;
     rule.exclude = exclude;
+    dropFallbackWithNoIncludes(rule);
     rule.updatedAtMs = this.clock();
     this.dropReservedRows(st, released);
     await this.saveRules(st); // groups.json SECOND
@@ -1976,6 +1989,27 @@ export class Vault {
     const rule = this.mustRule(st, ruleId);
     if (rule.label === next) return rule;
     rule.label = next;
+    rule.updatedAtMs = this.clock();
+    await this.saveRules(st);
+    return rule;
+  }
+
+  async setRuleFallback(ruleId: string, on: boolean): Promise<FolderRule> {
+    const st = await this.loadState();
+    const rule = this.mustRule(st, ruleId);
+    if ((rule.fallback !== false) === on) return rule;
+    if (on) {
+      delete rule.fallback;
+    } else {
+      if (rule.include.length === 0) {
+        throw new VaultError(
+          `the rule on ${describeRuleFolders([rule])} has no account of its own to stay on; ` +
+            'include one first',
+          { code: 'fallback_no_include' },
+        );
+      }
+      rule.fallback = false;
+    }
     rule.updatedAtMs = this.clock();
     await this.saveRules(st);
     return rule;
@@ -2416,6 +2450,7 @@ export class Vault {
         continue;
       rule.include = rule.include.filter((x) => x !== id);
       rule.exclude = rule.exclude.filter((x) => x !== id);
+      dropFallbackWithNoIncludes(rule);
       if (rule.activeId === id) rule.activeId = null;
       rule.updatedAtMs = this.clock();
       rulesChanged = true;

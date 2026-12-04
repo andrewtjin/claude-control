@@ -4140,6 +4140,24 @@ export class SwitchEngine {
     });
   }
 
+  async setFolderFallback(
+    folder: string,
+    on: boolean,
+  ): Promise<{ rule: FolderRule; was: boolean }> {
+    const canonical = this.canonicalizeBindFolder(folder, { mustExist: false });
+    return this.withCredentialLock(async () => {
+      const picture = await this.vault.readPicture();
+      const rule = exactFolderRule(canonical, picture.rules, this.platform);
+      if (rule === undefined) {
+        throw new RefreshError(`"${canonical}" has no folder rule`, 'not_ruled');
+      }
+      // Nothing moves: a shared account live there may stay, and the next decision reads this.
+      const updated = await this.vault.setRuleFallback(rule.id, on);
+      if (updated.updatedAtMs !== rule.updatedAtMs) await this.writeSnapshotLocked();
+      return { rule: updated, was: rule.fallback !== false };
+    });
+  }
+
   /** {@link resetFolder} for the rule of a session alias in one exact folder (see
    *  {@link includeInAlias}): drop named accounts from it, or remove it entirely. */
   async resetAlias(

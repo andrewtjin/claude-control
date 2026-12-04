@@ -16,6 +16,7 @@ import {
   checkFolderRules,
   checkRuleScopes,
   checkDaemonAliasRules,
+  checkDaemonScopeSupport,
   checkDaemonFolderRules,
   checkVersionSkew,
   checkPowerShellWrapper,
@@ -658,6 +659,16 @@ describe('checkDaemonAliasRules', () => {
     const current = report([{ name: 'session alias rules', value: 'supported' }]);
     expect(checkDaemonAliasRules(current, alive, true)).toMatchObject({ ok: true });
     expect(checkDaemonAliasRules(older, { state: 'never' }, true)).toMatchObject({ ok: true });
+  });
+
+  it('flags a live daemon that predates the fallback switch only while a folder has it off', () => {
+    const older = report([{ name: 'folder rules', value: 'supported' }]);
+    const refused = checkDaemonScopeSupport('fallback', older, alive, true);
+    expect(refused).toMatchObject({ name: 'daemon-folder-fallback', ok: false });
+    expect(refused.detail).toContain('predates the folder fallback switch');
+    expect(checkDaemonScopeSupport('fallback', older, alive, false)).toMatchObject({ ok: true });
+    const current = report([{ name: 'folder fallback switch', value: 'supported' }]);
+    expect(checkDaemonScopeSupport('fallback', current, alive, true)).toMatchObject({ ok: true });
   });
 });
 

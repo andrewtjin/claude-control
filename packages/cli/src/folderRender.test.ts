@@ -71,6 +71,27 @@ describe('renderFolderRule', () => {
     expect(out).toContain('4. C  inherited, not an auto-switch target');
   });
 
+  it('says when fallback is off, and marks the shared accounts usable by hand only', () => {
+    const out = renderFolderRule(
+      {
+        ...research,
+        fallbackOff: true,
+        pool: [
+          entry({ label: 'E', source: 'include', live: true }),
+          entry({ label: 'A', autoTarget: false, byHandOnly: true }),
+        ],
+      },
+      PLAIN_PALETTE,
+    );
+    expect(out).toContain(
+      'fallback: off (shared accounts by hand only: cctl switch <account> --folder ' +
+        `${shellQuote('C:\\repos\\research')})`,
+    );
+    expect(out).toContain('2. A  inherited, by hand only');
+    // Fallback on is the default and goes unsaid.
+    expect(renderFolderRule(research, PLAIN_PALETTE)).not.toContain('fallback:');
+  });
+
   it('aligns pool continuation lines under the first account', () => {
     const lines = renderFolderRule(research, PLAIN_PALETTE).split('\n');
     const first = lines.find((l) => l.startsWith('  pool:     1.'))!;

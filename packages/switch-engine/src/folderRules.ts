@@ -224,13 +224,17 @@ export function slotMembers(
   slot: SlotId,
   picture: RulesPicture,
 ): Omit<PoolEntry, 'liveElsewhere'>[] {
-  const inherited = (exclude: readonly string[]): Omit<PoolEntry, 'liveElsewhere'>[] =>
+  const inherited = (
+    exclude: readonly string[],
+    byHandOnly = false,
+  ): Omit<PoolEntry, 'liveElsewhere'>[] =>
     picture.shared
       .filter((a) => !a.quarantined && !exclude.includes(a.id))
       .map((account) => ({
         account,
         source: 'inherited' as const,
-        autoTarget: account.autoSwitchExcluded !== true,
+        autoTarget: !byHandOnly && account.autoSwitchExcluded !== true,
+        ...(byHandOnly ? { byHandOnly: true as const } : {}),
       }));
   const ruleId = ruleIdOfSlot(slot);
   if (ruleId === undefined) return inherited([]);
@@ -244,7 +248,7 @@ export function slotMembers(
   }
   // Pinned: a parallel session's pool is its one account, never the shared pool.
   if (isLeaseRule(rule)) return included;
-  return [...included, ...inherited(rule.exclude)];
+  return [...included, ...inherited(rule.exclude, rule.fallback === false)];
 }
 
 /** The first slot OTHER than `slot` whose live login may belong to `accountId`, or null. */
@@ -299,7 +303,7 @@ export function slotPool(
  * the daemon's; this is the engine's usable default.
  */
 export function availableInOrder(pool: readonly PoolEntry[]): StoredAccount[] {
-  const free = pool.filter((e) => e.liveElsewhere === null);
+  const free = pool.filter((e) => e.liveElsewhere === null && e.byHandOnly !== true);
   return [
     ...free.filter((e) => e.autoTarget).map((e) => e.account),
     ...free.filter((e) => !e.autoTarget).map((e) => e.account),

@@ -89,8 +89,10 @@ export function olderDaemonReason(
 /** The settings-report row a daemon that reads parallel sessions writes. */
 export const SESSION_LEASES_REPORT_ROW = 'parallel sessions';
 
-/** The kinds of rule an older daemon may not be able to read. */
-export type GatedScope = 'alias' | 'lease';
+export const FOLDER_FALLBACK_REPORT_ROW = 'folder fallback switch';
+
+// The kinds of rule an older daemon cannot read, or reads but would not honor.
+export type GatedScope = 'alias' | 'lease' | 'fallback';
 
 /** The report row of each gated kind, and how its refusal names it. */
 const GATED: Record<GatedScope, { row: string; name: string; harm: string }> = {
@@ -103,6 +105,11 @@ const GATED: Record<GatedScope, { row: string; name: string; harm: string }> = {
     row: SESSION_LEASES_REPORT_ROW,
     name: 'parallel sessions',
     harm: 'and would stop maintaining every slot until restarted on this build',
+  },
+  fallback: {
+    row: FOLDER_FALLBACK_REPORT_ROW,
+    name: 'the folder fallback switch',
+    harm: 'it would keep moving the folder onto shared accounts',
   },
 };
 
@@ -123,6 +130,12 @@ export function olderDaemonScopeReason(
   if (reportSupportsScope(report, kind)) return undefined;
   const build = report?.settings.find((r) => r.name === 'daemon build')?.value;
   const { name, harm } = GATED[kind];
+  if (kind === 'fallback') {
+    return (
+      `the running daemon${build !== undefined ? ` (${build})` : ''} predates ${name}: ${harm}. ` +
+      'Restart it on this build first: cctl daemon restart'
+    );
+  }
   if (kind === 'alias') {
     return (
       `the running daemon${build !== undefined ? ` (${build})` : ''} predates ${name}: it cannot ` +

@@ -9,6 +9,7 @@ import {
   allSlots,
   assignDistinct,
   availableInOrder,
+  chooseSeat,
   describeRuleScopes,
   exactAliasRule,
   exactFolderRule,
@@ -238,6 +239,60 @@ describe('pool order', () => {
     const gone = ruleSlotId('gone');
     expect(slotMembers(gone, picture)).toEqual([]);
     expect(slotMayHold(gone, 's1', picture)).toBe(false);
+  });
+});
+
+describe('a rule with fallback off', () => {
+  const s1 = account('s1');
+  const s2 = account('s2');
+  const home = account('home');
+  const picture: RulesPicture = {
+    shared: [s1, s2],
+    reserved: [home],
+    rules: [rule('r', { include: ['home'], exclude: ['s2'], fallback: false })],
+  };
+  const live = (here: string[]): Map<SlotId, Set<string>> =>
+    new Map([
+      [GLOBAL, new Set()],
+      [R, new Set(here)],
+    ]);
+
+  it('keeps the shared accounts it inherits in its pool, by hand only', () => {
+    expect(
+      slotMembers(R, picture).map((e) => [e.account.id, e.source, e.autoTarget, e.byHandOnly]),
+    ).toEqual([
+      ['home', 'include', true, undefined],
+      ['s1', 'inherited', false, true],
+    ]);
+    // Still a slot that may hold them, so a person can switch one in; an exclude still forbids.
+    expect(slotMayHold(R, 's1', picture)).toBe(true);
+    expect(slotMayHold(R, 's2', picture)).toBe(false);
+  });
+
+  it('never offers a by-hand account to an unattended choice, not even as a last resort', () => {
+    expect(availableInOrder(slotPool(R, picture, live([]))).map((a) => a.id)).toEqual(['home']);
+  });
+
+  it('keeps a shared account a person switched in, with nothing queued to replace it', () => {
+    expect(chooseSeat(R, picture, live(['s1']), { id: 's1', hasLogin: true })).toEqual({
+      keeps: 's1',
+      candidates: [],
+    });
+  });
+
+  it('with its own accounts out of reach, clears the slot rather than seat a shared account', () => {
+    const homeOut: RulesPicture = { ...picture, reserved: [{ ...home, quarantined: true }] };
+    expect(chooseSeat(R, homeOut, live([]), { id: null, hasLogin: false })).toEqual({
+      keeps: null,
+      candidates: [],
+    });
+  });
+
+  it('changes nothing for the global slot, which has no fallback to turn off', () => {
+    expect(slotMembers(GLOBAL, picture).map((e) => [e.account.id, e.autoTarget])).toEqual([
+      ['s1', true],
+      ['s2', true],
+    ]);
   });
 });
 

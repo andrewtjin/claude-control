@@ -123,7 +123,8 @@ export class AccountLabelChangedError extends SwitchEngineError {
  *  - `label_empty`: the label is empty once stripped;
  *  - `label_taken`: another account already answers to the label (or the label spells an id);
  *  - `login_stored`: the login being added is already stored under an account. */
-export type VaultRefusalCode = 'label_empty' | 'label_taken' | 'login_stored';
+export type VaultRefusalCode =
+  'label_empty' | 'label_taken' | 'login_stored' | 'fallback_no_include';
 
 /** DPAPI protect/unprotect failed, or the vault is structurally corrupt — code `vault_error`. Or,
  *  with one of the {@link VaultRefusalCode}s, the vault refused a write the caller should not have
@@ -143,6 +144,7 @@ const VAULT_REFUSAL_CODES: ReadonlySet<string> = new Set<VaultRefusalCode>([
   'label_empty',
   'label_taken',
   'login_stored',
+  'fallback_no_include',
 ]);
 
 /** True for a vault refusal of a mistaken request (a label taken or empty, a login stored
