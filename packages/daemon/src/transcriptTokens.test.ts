@@ -7,32 +7,23 @@
 // no `usage` all occur in a real transcript corpus, and each one silently corrupts a total if
 // mishandled.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { chmodSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile, utimes } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { readTranscriptTurns, sessionIdForFile } from './transcriptTokens.js';
+import { readTranscriptTurns } from './transcriptTokens.js';
 
-// A directory listing failure has to be simulated rather than triggered with real OS
-// permissions: chmod does not reliably deny a folder's own owner on every platform CI runs on,
-// so a flaky permission-based test would prove nothing. Mocking `readdir` by path keeps the
-// failure deterministic while every other directory still goes through the real filesystem.
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return {
-    ...actual,
-    readdir: vi.fn((path: string, options: { withFileTypes: true }) => {
-      if (path.endsWith('locked')) {
-        const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
-        err.code = 'EACCES';
-        throw err;
-      }
-      // discoverTranscriptFiles only ever calls readdir with { withFileTypes: true }, so the
-      // mock only needs to support that one shape.
-      return actual.readdir(path, options);
-    }),
-  };
-});
+// The scan's worker is out of reach of module mocks, so the unlistable directory is a real one.
+function setListable(dir: string, listable: boolean): void {
+  if (process.platform === 'win32') {
+    const user = userInfo().username;
+    execFileSync('icacls', listable ? [dir, '/remove:d', user] : [dir, '/deny', `${user}:(RD)`]);
+  } else {
+    chmodSync(dir, listable ? 0o755 : 0o000);
+  }
+}
 
 let root: string;
 let claudeDir: string;
@@ -101,8 +92,15 @@ describe('readTranscriptTurns', () => {
 
   it('counts an unreadable project directory instead of silently omitting its turns', async () => {
     await writeTranscript('good/session.jsonl', [turnLine({ id: 'msg_good', ts: IN_WINDOW })]);
-    await mkdir(join(projectsDir, 'locked'), { recursive: true });
-    const scan = await readTranscriptTurns({ claudeDir, sinceMs: SINCE });
+    const locked = join(projectsDir, 'locked');
+    await mkdir(locked, { recursive: true });
+    setListable(locked, false);
+    let scan;
+    try {
+      scan = await readTranscriptTurns({ claudeDir, sinceMs: SINCE });
+    } finally {
+      setListable(locked, true);
+    }
     // The readable sibling directory's turn must still surface — one locked project cannot
     // blind the whole scan.
     expect(scan.turns).toHaveLength(1);
@@ -289,18 +287,16 @@ describe('readTranscriptTurns', () => {
   });
 });
 
-describe('sessionIdForFile', () => {
-  it('reads the base name of a top-level session transcript', () => {
-    expect(sessionIdForFile('/root/projects/enc/9f2a-1234.jsonl')).toBe('9f2a-1234');
-    expect(sessionIdForFile('C:\\root\\projects\\enc\\9f2a-1234.jsonl')).toBe('9f2a-1234');
+describe('session ids', () => {
+  it("a top-level transcript's turns carry its base name", async () => {
+    await writeTranscript('enc/9f2a-1234.jsonl', [turnLine({ id: 'msg_top', ts: IN_WINDOW })]);
+    const scan = await readTranscriptTurns({ claudeDir, sinceMs: SINCE });
+    expect(scan.turns.map((t) => t.sessionId)).toEqual(['9f2a-1234']);
   });
 
-  it('reads the parent session dir for a sub-agent transcript', () => {
-    expect(sessionIdForFile('/root/projects/enc/sess-1/subagents/x/agent-7.jsonl')).toBe('sess-1');
-  });
-
-  it('returns null for a name that is not a recognizable session id', () => {
-    expect(sessionIdForFile('/root/projects/enc/notes.txt')).toBeNull();
-    expect(sessionIdForFile('')).toBeNull();
+  it('a transcript name that is not a session id attributes to no session', async () => {
+    await writeTranscript('enc/.jsonl', [turnLine({ id: 'msg_anon', ts: IN_WINDOW })]);
+    const scan = await readTranscriptTurns({ claudeDir, sinceMs: SINCE });
+    expect(scan.turns.map((t) => t.sessionId)).toEqual([null]);
   });
 });
