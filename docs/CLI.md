@@ -159,6 +159,10 @@ this plan; a dry run always exits 0):
     rule that cannot be used here still counts: a rule here holding it fails the rule too, since
     making it on the rest would split it.
 
+  A rule whose fallback is off arrives off, and turns off the rule here it grows; an import
+  never turns fallback back on. While the daemon here predates the switch, such a rule is
+  skipped, as it would keep moving the folder onto shared accounts.
+
   A scope that cannot be used here is left out, and listed: its folder does not exist here, is
   a network folder (those are never looked up from a file), is a folder of another platform, or
   is one no rule may cover (a drive root, the home folder, cctl's own folders). Once it can be,

@@ -652,6 +652,7 @@ interface ImportWrite {
   gains: RuleScopeRef[];
   include: string[];
   exclude: string[];
+  fallbackOff?: true;
   label?: string;
   origin?: string;
 }
@@ -766,6 +767,12 @@ async function writeImportBatch(
         ruleId,
       );
     }
+  }
+  // Fallback last: turning it off needs the rule's own accounts in place.
+  for (const write of writes) {
+    const ruleId = ruleIds.get(write);
+    if (dead.has(write) || write.fallbackOff !== true || ruleId === undefined) continue;
+    await attempt(write, () => writer.setRuleFallback(ruleId, false), ruleId);
   }
   // The exclusions came first, so a rule with one was made before a rule with only inclusions;
   // the rules made are then listed in the order of the file.
@@ -3208,13 +3215,21 @@ export class SwitchEngine {
         return true;
       });
       const gains = into !== undefined ? this.scopesLacking(into, scopes[i]!) : scopes[i]!;
-      return { include, exclude, leftOut, gains };
+      const fallbackOff =
+        spec.fallback === false &&
+        into?.fallback !== false &&
+        (into?.include.length ?? 0) + include.length > 0;
+      return { include, exclude, leftOut, gains, fallbackOff };
     });
     for (const [i] of specs.entries()) {
       if (!open(i)) continue;
-      const { include, exclude, leftOut, gains } = members[i]!;
+      const { include, exclude, leftOut, gains, fallbackOff } = members[i]!;
       const into = targets[i];
-      if (into !== undefined && gains.length + include.length + exclude.length === 0) {
+      if (
+        into !== undefined &&
+        gains.length + include.length + exclude.length === 0 &&
+        !fallbackOff
+      ) {
         verdicts[i] = {
           kind: 'unchanged',
           reason: 'this machine already has this rule, with these accounts',
@@ -3257,6 +3272,7 @@ export class SwitchEngine {
         gains: members[i]!.gains,
         include: members[i]!.include,
         exclude: members[i]!.exclude,
+        ...(members[i]!.fallbackOff ? { fallbackOff: true as const } : {}),
         ...(spec.label !== undefined ? { label: spec.label } : {}),
         ...(spec.origin !== undefined ? { origin: spec.origin } : {}),
       };
@@ -3425,12 +3441,13 @@ export class SwitchEngine {
     for (const [i, err] of capped) refuse(i, err);
 
     for (const write of writes) {
-      const { include, exclude, leftOut, gains } = members[write.index]!;
+      const { include, exclude, leftOut, gains, fallbackOff } = members[write.index]!;
       const into = targets[write.index];
+      const off = fallbackOff ? { fallbackOff: true as const } : {};
       verdicts[write.index] =
         into === undefined
-          ? { kind: 'create', scopes: write.scopes, include, exclude, leftOut }
-          : { kind: 'grow', rule: into, scopes: gains, include, exclude, leftOut };
+          ? { kind: 'create', scopes: write.scopes, include, exclude, ...off, leftOut }
+          : { kind: 'grow', rule: into, scopes: gains, include, exclude, ...off, leftOut };
     }
     const net = netMoves(
       moves.map((m) => ({ slot: m.slotId, from: m.from.id, to: m.to, kind: m.kind })),

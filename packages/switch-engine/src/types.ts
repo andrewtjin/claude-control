@@ -497,6 +497,8 @@ export interface ImportRuleSpec {
   absent?: RuleScopeRef[];
   include: string[];
   exclude: string[];
+  // false turns the rule's fallback off; an import never turns it back on.
+  fallback?: false;
   /** The display name of a rule this creates. */
   label?: string;
   /** The rule's identity across machines (see {@link FolderRule.origin}). The rule here carrying it
@@ -567,6 +569,7 @@ export type ImportRuleVerdict =
       scopes: RuleScopeRef[];
       include: string[];
       exclude: string[];
+      fallbackOff?: true;
       leftOut: ImportLeftOut[];
     }
   | {
@@ -578,6 +581,7 @@ export type ImportRuleVerdict =
       /** The members it gains. */
       include: string[];
       exclude: string[];
+      fallbackOff?: true;
       leftOut: ImportLeftOut[];
     }
   | { kind: 'unchanged'; reason: string; rule?: FolderRule; leftOut: ImportLeftOut[] }

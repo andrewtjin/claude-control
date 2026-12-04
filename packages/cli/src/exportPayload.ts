@@ -70,6 +70,7 @@ export interface ExportedRule {
   aliases: ExportedAliasScope[];
   include: string[];
   exclude: string[];
+  fallback?: false;
 }
 
 /** The persisted daemon settings: the `env` block of config.json. `relayUrl` is never written; a
@@ -155,6 +156,7 @@ export function buildExportPayload(source: ExportSource): ExportPayload {
       aliases,
       include,
       exclude,
+      ...(rule.fallback === false ? { fallback: false as const } : {}),
     });
   }
   const env: Record<string, string> = {};
@@ -434,6 +436,8 @@ function parseRule(value: unknown, i: number): ExportedRule {
   const exclude = [...new Set(strList(o['exclude'], `${where}.exclude`, MAX_RULE_ACCOUNTS))];
   const both = include.find((ref) => exclude.includes(ref));
   if (both !== undefined) bad(`${where} both includes and excludes ${both}`);
+  const fallback = o['fallback'];
+  if (fallback !== undefined && fallback !== false) bad(`${where}.fallback is not false`);
   const origin = optStr(o['origin'], `${where}.origin`);
   if (origin !== undefined && !ACCOUNT_ID_PATTERN.test(origin))
     bad(`${where}.origin is not a rule id`);
@@ -450,6 +454,7 @@ function parseRule(value: unknown, i: number): ExportedRule {
     }),
     include,
     exclude,
+    ...(fallback === false ? { fallback: false as const } : {}),
   };
 }
 

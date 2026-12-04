@@ -52,7 +52,11 @@ import {
   slotName,
 } from './folderCommands.js';
 import { shellQuote } from './folderRender.js';
-import { olderDaemonAliasReason, olderDaemonReason } from './folderRulesSupport.js';
+import {
+  olderDaemonAliasReason,
+  olderDaemonReason,
+  olderDaemonScopeReason,
+} from './folderRulesSupport.js';
 import {
   OVERRIDDEN_CLAUSE,
   autoSwitchPhrase,
@@ -145,7 +149,7 @@ export interface TransferDeps {
    *  sweepBeforeLeaseRefusal), before a command it would block refuses. */
   sweepParallelSession: (accountId: string) => Promise<void>;
   /** Why rules cannot be written right now (an older daemon runs), by scope kind. */
-  rulesBlocked: () => Promise<{ folder?: string; alias?: string }>;
+  rulesBlocked: () => Promise<{ folder?: string; alias?: string; fallback?: string }>;
   /** A folder from a file as canonically spelled here, or why it cannot be used here. */
   resolveFolder: (folder: string) => FolderLookup;
   /** Run after settings were written, with the names that changed. */
@@ -1388,16 +1392,18 @@ export async function writeNewFileDurably(
 }
 
 /** Why the running daemon cannot take the rules right now, by scope kind (see folderRulesSupport). */
-async function rulesBlockedHere(): Promise<{ folder?: string; alias?: string }> {
+async function rulesBlockedHere(): Promise<{ folder?: string; alias?: string; fallback?: string }> {
   const [report, heartbeat] = await Promise.all([
     readSettingsReport(daemonSettingsPath()),
     readHeartbeat(daemonHeartbeatPath()),
   ]);
   const folder = olderDaemonReason(report, heartbeat);
   const alias = olderDaemonAliasReason(report, heartbeat);
+  const fallback = olderDaemonScopeReason('fallback', report, heartbeat);
   return {
     ...(folder !== undefined ? { folder } : {}),
     ...(alias !== undefined ? { alias } : {}),
+    ...(fallback !== undefined ? { fallback } : {}),
   };
 }
 

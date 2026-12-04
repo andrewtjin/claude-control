@@ -106,6 +106,7 @@ export interface RuleWriter {
     scopes: { folders: readonly string[]; aliases?: readonly StoredAliasScope[] },
   ): Promise<FolderRule>;
   orderRules(ruleIds: readonly string[]): Promise<unknown>;
+  setRuleFallback(ruleId: string, on: boolean): Promise<unknown>;
 }
 
 /** A {@link Vault.draftRules} draft: the rule writes, and the registry as they leave it. */
@@ -1996,8 +1997,18 @@ export class Vault {
 
   async setRuleFallback(ruleId: string, on: boolean): Promise<FolderRule> {
     const st = await this.loadState();
+    const { rule, changed } = this.setRuleFallbackIn(st, ruleId, on);
+    if (changed) await this.saveRules(st);
+    return rule;
+  }
+
+  private setRuleFallbackIn(
+    st: RegistryState,
+    ruleId: string,
+    on: boolean,
+  ): { rule: FolderRule; changed: boolean } {
     const rule = this.mustRule(st, ruleId);
-    if ((rule.fallback !== false) === on) return rule;
+    if ((rule.fallback !== false) === on) return { rule, changed: false };
     if (on) {
       delete rule.fallback;
     } else {
@@ -2011,8 +2022,7 @@ export class Vault {
       rule.fallback = false;
     }
     rule.updatedAtMs = this.clock();
-    await this.saveRules(st);
-    return rule;
+    return { rule, changed: true };
   }
 
   /** Remove another (already-canonical) folder from a rule, compared by key. A rule left with no
@@ -2124,6 +2134,7 @@ export class Vault {
         run(() => this.excludeIn(st, ruleId, accountIds).rule),
       addScopesToRule: (ruleId, scopes) => run(() => this.addScopesIn(st, ruleId, scopes).rule),
       orderRules: (ruleIds) => run(() => this.orderRulesIn(st, ruleIds)),
+      setRuleFallback: (ruleId, on) => run(() => this.setRuleFallbackIn(st, ruleId, on).rule),
       picture: () => ({ shared: st.shared, reserved: st.reserved, rules: st.rules }),
     };
   }
