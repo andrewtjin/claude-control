@@ -221,7 +221,7 @@ describe('hook forwarder script', () => {
     const responseBody =
       '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"go"}}';
     // Fire-and-forget never prints a response, so a printed one proves this event rides it.
-    const { server, port } = await startServer(responseBody, 200);
+    const { server, port } = await startServer(responseBody);
     try {
       await writeHookEndpoint(hookEndpointPath(dataDir), { port });
       const payload = '{"hook_event_name":"UserPromptSubmit","session_id":"s-1"}';
@@ -257,7 +257,7 @@ describe('hook forwarder script', () => {
   }, 20_000);
 
   it('an unparsable payload rides the response — never guess that an answer is ignorable', async () => {
-    const { server, port } = await startServer('{"ok":true}', 200);
+    const { server, port } = await startServer('{"ok":true}');
     try {
       await writeHookEndpoint(hookEndpointPath(dataDir), { port });
       const result = await runForwarder(scriptPath, 'not json at all');
@@ -501,15 +501,24 @@ describe('hook forwarder script', () => {
       }, 30_000);
     }
 
-    it('PermissionRequest hands the prompt back to the terminal within the deadline', async () => {
-      stallNextHook = true;
-      const late = await runTimed(
-        scriptPath,
-        '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}',
-      );
-      expect(late).toMatchObject({ code: 0, stdout: '' });
-      expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
-    }, 30_000);
+    const prompts = {
+      'permission.request': { tool_name: 'Bash' },
+      'question.request': {
+        tool_name: 'AskUserQuestion',
+        tool_input: { questions: [{ question: 'Which color?', options: [{ label: 'teal' }] }] },
+      },
+    };
+    for (const [card, fields] of Object.entries(prompts)) {
+      it(`a ${card} prompt goes back to the terminal within the deadline, with no phone card`, async () => {
+        stallNextHook = true;
+        const payload = { hook_event_name: 'PermissionRequest', session_id: 's-1', ...fields };
+        const late = await runTimed(scriptPath, JSON.stringify(payload));
+        expect(late).toMatchObject({ code: 0, stdout: '' });
+        expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        // A card for a prompt nobody waits on could be approved, and the approval would go nowhere.
+        expect(emitted.map((e) => e.type)).not.toContain(card);
+      }, 30_000);
+    }
 
     it('a permission the daemon holds is answered however long the phone takes', async () => {
       const pending = runForwarder(
