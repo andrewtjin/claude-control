@@ -214,10 +214,6 @@ export interface DecideAutoSwitchOptions {
  *
  * With `opts.preferredIds` the pool is TIERED, which is how a folder rule's slot uses its own
  * included accounts first and the shared pool it inherits only as a fallback:
- *   - on a preferred account, the slot rotates among the preferred ones exactly as a flat pool
- *     would (greedy included); it falls back to the rest only on the low-quota trigger, when no
- *     preferred account is a candidate. Greedy never leaves the preferred tier: a sooner weekly
- *     reset on an inherited account is no reason to stop using the folder's own accounts;
  *   - off the preferred tier (in fallback), the slot RETURNS to the best preferred candidate as
  *     soon as there is one, whatever the active account's numbers say; until then it rotates
  *     among the rest as a flat pool would.
