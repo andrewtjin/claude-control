@@ -631,6 +631,13 @@ describe('strict validation of a schema-2 groups.json fails CLOSED, naming the f
     await expectRefusal(file({ rules: [rule({ fallback: 'off' })] }), /fallback/);
   });
 
+  it('reads fallback back on for a rule an older build left with no included account', async () => {
+    const { v } = await withRulesFile(
+      file({ reserved: [], rules: [rule({ include: [], exclude: ['s1'], fallback: false })] }),
+    );
+    expect((await v.listRules())[0]!.fallback).toBeUndefined();
+  });
+
   it('refuses an unsupported schemaVersion', () =>
     expectRefusal(file({ schemaVersion: 99 }), /schemaVersion/));
 

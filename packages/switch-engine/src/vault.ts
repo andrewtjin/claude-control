@@ -608,7 +608,7 @@ function validateRulesFile(
       include,
       exclude,
       // Written only while off, so a rule with fallback on keeps the older file shape.
-      ...(r.fallback === false ? { fallback: false as const } : {}),
+      ...(r.fallback === false && include.length > 0 ? { fallback: false as const } : {}),
       activeId,
       createdAtMs: r.createdAtMs,
       updatedAtMs: r.updatedAtMs,

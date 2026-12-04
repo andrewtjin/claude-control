@@ -1160,7 +1160,7 @@ export function buildFolderCommands(program: Command): void {
   const folder = program
     .command('folder')
     .description(
-      'give a folder (and everything under it) its own rule over the shared pool: include, exclude, reset, rename',
+      'give a folder (and everything under it) its own rule over the shared pool: include, exclude, fallback, reset, rename',
     );
 
   // -------------------------------------------------------------------------
