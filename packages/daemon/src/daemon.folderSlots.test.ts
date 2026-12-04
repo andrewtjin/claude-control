@@ -1454,6 +1454,7 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
     await rig.start();
     await cycles(rig, 4);
     expect(hopsIn(controls, ruleSlotId('g1'))).toEqual([]);
+    expect(slotAlerts(rig.relay).filter((a) => a.body.startsWith('C:/work'))).toEqual([]);
 
     // At the wall it leaves.
     bodies.m1 = SPENT;
@@ -1474,7 +1475,7 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
         [ruleSlotId('g1'), 'm1'],
       ]),
     });
-    const bodies: Record<string, unknown> = { s1: healthyIn(30), s2: healthyIn(2), m1: SPENT };
+    const bodies: Record<string, unknown> = { s1: healthyIn(30), s2: healthyIn(2), m1: LOW };
     const rig = await createRig({
       controls,
       bodyFor: (id) => bodies[id],
@@ -1483,6 +1484,12 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
       pollIntervalMs: 25,
     });
     await rig.start();
+    await cycles(rig, 4);
+    expect(hopsIn(controls, ruleSlotId('g1'))).toEqual([]);
+    expect(slotAlerts(rig.relay).filter((a) => a.body.startsWith('C:/work'))).toEqual([]);
+
+    bodies.m1 = SPENT;
+    rig.poller.repollNow('m1');
     await waitFor(() => slotAlerts(rig.relay).some((a) => a.body.startsWith('C:/work')));
     await cycles(rig, 2);
     expect(hopsIn(controls, ruleSlotId('g1'))).toEqual([]);
@@ -1492,6 +1499,43 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
       'its fallback is off, so it waits; a shared account still runs there by hand: ' +
         'cctl switch <account> --folder <folder>',
     );
+  });
+
+  it('with fallback off keeps a shared account switched in by hand, and goes home once it can', async () => {
+    const m1 = view('m1', 'Inc One', 'g1');
+    const s1 = view('s1', 'Shared One');
+    const s2 = view('s2', 'Shared Two');
+    const s3 = view('s3', 'Shared Three');
+    const controls = fakeEngine({
+      accounts: [s1, s2, s3, m1],
+      groups: [{ ...folderRule('g1', 'C:/work', [m1], 's1'), fallback: false }],
+      live: new Map<SlotId, string | null>([
+        ['global', 's3'],
+        [ruleSlotId('g1'), 's1'],
+      ]),
+    });
+    const bodies: Record<string, unknown> = {
+      s1: LOW,
+      s2: healthyIn(2),
+      s3: healthyIn(30),
+      m1: SPENT,
+    };
+    const rig = await createRig({
+      controls,
+      bodyFor: (id) => bodies[id],
+      withAutoSwitcher: true,
+      slotAlertWindowMs: 60 * 60_000,
+      pollIntervalMs: 25,
+    });
+    await rig.start();
+    await cycles(rig, 4);
+    expect(hopsIn(controls, ruleSlotId('g1'))).toEqual([]);
+    expect(slotAlerts(rig.relay).filter((a) => a.body.startsWith('C:/work'))).toEqual([]);
+
+    bodies.m1 = healthyIn(30);
+    rig.poller.repollNow('m1');
+    await waitFor(() => hopsIn(controls, ruleSlotId('g1')).length >= 1);
+    expect(hopsIn(controls, ruleSlotId('g1'))).toEqual(['m1']);
   });
 
   it('returns to the included account once it can take work again, with the reason on the notice', async () => {
