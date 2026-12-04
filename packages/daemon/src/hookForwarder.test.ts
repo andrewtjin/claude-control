@@ -15,6 +15,9 @@ import { Store } from './store.js';
 
 const SECRET_ARG = 'x-claude-control-secret: shh';
 
+// The clock a hook's deadline is stamped on: monotonic, and the same in every process.
+const monotonicMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
+
 /** The runner's env with CLAUDE_CONFIG_DIR removed — the deterministic "global slot" base a
  *  test starts from before optionally setting the var to a profile dir. */
 function envWithoutConfigDir(): NodeJS.ProcessEnv {
@@ -72,6 +75,7 @@ function runForwarder(
 interface CapturedRequest {
   headers: IncomingMessage['headers'];
   body: string;
+  receivedAtMs: number;
 }
 
 /** Poll until `cond` holds — the fire-and-forget forwarder exits before the server has
@@ -96,7 +100,7 @@ function startServer(
     let body = '';
     req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
     req.on('end', () => {
-      requests.push({ headers: req.headers, body });
+      requests.push({ headers: req.headers, body, receivedAtMs: monotonicMs() });
       if (!Number.isFinite(delayMs)) return; // never respond
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -156,6 +160,10 @@ describe('hook forwarder script', () => {
       });
       expect(requests[0]?.headers['x-claude-control-secret']).toBe('shh');
       expect(requests[0]?.headers['content-type']).toBe('application/json');
+      const msLeft =
+        Number(requests[0]?.headers['x-cctl-respond-by']) - (requests[0]?.receivedAtMs ?? 0);
+      expect(msLeft).toBeGreaterThan(0);
+      expect(msLeft).toBeLessThanOrEqual(500);
     } finally {
       server.close();
     }
@@ -445,32 +453,46 @@ describe('hook forwarder script', () => {
     let receiver: HookReceiver;
     let queued: Map<string, string>;
     let emitted: EnvelopeDraft[];
+    let port: number;
     let stallNextHook: boolean;
+    let stallInSteering: boolean;
+    let stallOnEmit: string | undefined;
+    let clockOffsetMs: number;
+    // Blocks the receiver's loop the way a slow poll phase or a starved daemon does.
+    const stall = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
     beforeEach(async () => {
       store = new Store(':memory:');
       queued = new Map();
       emitted = [];
       stallNextHook = false;
+      stallInSteering = false;
+      stallOnEmit = undefined;
+      clockOffsetMs = 0;
       receiver = new HookReceiver({
         store,
         secret: 'shh',
-        emit: (draft) => emitted.push(draft),
+        emit: (draft) => {
+          if (draft.type === stallOnEmit) stall(700);
+          emitted.push(draft);
+        },
         daemonId: () => 'daemon-1',
+        clock: () => Date.now() + clockOffsetMs,
         permissionHoldMs: 10_000,
-        // Blocks the receiver's loop the way a slow poll phase or a starved daemon does.
+        questionHoldMs: 10_000,
         onSessionSeen: () => {
           if (!stallNextHook) return;
           stallNextHook = false;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, STALL_MS);
+          stall(STALL_MS);
         },
       });
       receiver.setSteeringSource((sessionId) => {
+        if (stallInSteering) stall(700);
         const text = queued.get(sessionId);
         queued.delete(sessionId);
         return text;
       });
-      const port = await receiver.listen(0);
+      port = await receiver.listen(0);
       await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid });
     });
 
@@ -499,7 +521,47 @@ describe('hook forwarder script', () => {
         expect(JSON.parse(next.stdout)).toEqual(delivered);
         expect(queued.size).toBe(0);
       }, 30_000);
+
+      it(`${event}: steering taken just before the daemon stalls reaches the session exactly once`, async () => {
+        const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+        queued.set('s-1', STEERING);
+        stallInSteering = true;
+        const first = await runTimed(scriptPath, payload);
+        stallInSteering = false;
+        const next = await runForwarder(scriptPath, payload);
+        expect(first.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        expect([first.stdout, next.stdout].filter((out) => out.includes(STEERING))).toHaveLength(1);
+        expect(queued.size).toBe(0);
+      }, 30_000);
     }
+
+    it('a wall clock set back does not make a late hook look in time', async () => {
+      clockOffsetMs = -10_000;
+      queued.set('s-1', STEERING);
+      stallNextHook = true;
+      const late = await runTimed(scriptPath, '{"hook_event_name":"Stop","session_id":"s-1"}');
+      expect(late).toMatchObject({ code: 0, stdout: '' });
+      expect(queued.get('s-1')).toBe(STEERING);
+    }, 30_000);
+
+    it('a hook handled less than the margin before its deadline is answered as late', async () => {
+      queued.set('s-1', STEERING);
+      const post = async (msLeft: number) => {
+        const response = await fetch(`http://127.0.0.1:${port}/`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-claude-control-secret': 'shh',
+            'x-cctl-respond-by': String(monotonicMs() + msLeft),
+          },
+          body: '{"hook_event_name":"Stop","session_id":"s-1"}',
+        });
+        return response.text();
+      };
+      expect(await post(50)).not.toContain(STEERING);
+      expect(queued.get('s-1')).toBe(STEERING);
+      expect(await post(400)).toContain(STEERING);
+    });
 
     const prompts = {
       'permission.request': { tool_name: 'Bash' },
@@ -520,23 +582,27 @@ describe('hook forwarder script', () => {
       }, 30_000);
     }
 
-    it('a permission the daemon holds is answered however long the phone takes', async () => {
-      const pending = runForwarder(
-        scriptPath,
-        '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}',
-      );
-      await until(() => emitted.some((e) => e.type === 'permission.request'), 10_000);
-      const request = emitted.find((e) => e.type === 'permission.request');
-      if (request?.type !== 'permission.request') throw new Error('unreachable');
-      // Well past the forwarder's deadline: only the daemon's hold keeps it waiting.
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      receiver.resolvePermission(request.payload.requestId, 'allow');
-      const result = await pending;
-      expect(result.code).toBe(0);
-      expect(JSON.parse(result.stdout)).toEqual({
-        hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } },
-      });
-    }, 30_000);
+    for (const [card, fields] of Object.entries(prompts)) {
+      it(`a held ${card}, its card pushed while the daemon stalls, is answered however long the phone takes`, async () => {
+        stallOnEmit = card;
+        const payload = { hook_event_name: 'PermissionRequest', session_id: 's-1', ...fields };
+        const pending = runForwarder(scriptPath, JSON.stringify(payload));
+        await until(() => emitted.some((e) => e.type === card), 10_000);
+        // Well past the forwarder's deadline: only the daemon's hold keeps it waiting.
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const request = emitted.find((e) => e.type === card);
+        if (request?.type === 'permission.request') {
+          receiver.resolvePermission(request.payload.requestId, 'allow');
+        } else if (request?.type === 'question.request') {
+          receiver.resolveQuestion(request.payload.requestId, [
+            { question: 'Which color?', selected: ['teal'] },
+          ]);
+        }
+        const result = await pending;
+        expect(result.code).toBe(0);
+        expect(result.stdout).toContain(card === 'permission.request' ? '"allow"' : 'teal');
+      }, 30_000);
+    }
   });
 });
 
