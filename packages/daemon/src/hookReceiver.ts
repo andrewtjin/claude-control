@@ -314,6 +314,10 @@ const API_ERROR_CARD_COOLDOWN_MS = 5 * 60_000;
  *  card. PostToolUse fires only when the tool FINISHES, so the window must outlast a slow
  *  command (a build, a long test run), not just the approval round-trip. */
 const OUTPUT_WATCH_TTL_MS = 10 * 60_000;
+
+// A hook handled later keeps its steering queued: its forwarder would give up before the reply.
+const STEERING_REPLY_MARGIN_MS = 100;
+
 /** Upper bound on armed output watches — each remote allow arms exactly one, so hitting this
  *  means watches are leaking (tools approved but never completing); oldest are dropped. */
 const OUTPUT_WATCH_CAP = 16;
@@ -678,8 +682,7 @@ export class HookReceiver {
         // escaping it means something threw before a response was sent (e.g. a body-read
         // failure) — answer 500 defensively rather than leave the client hanging forever.
         if (!res.writableEnded) {
-          res.writeHead(500, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'internal error' }));
+          this.respond(res, 500, { ok: false, error: 'internal error' });
         }
       });
     });
@@ -1053,7 +1056,8 @@ export class HookReceiver {
       return;
     }
 
-    this.handleHookEvent(body, res);
+    const respondBy = Number(req.headers['x-cctl-respond-by']);
+    this.handleHookEvent(body, res, Number.isFinite(respondBy) ? respondBy : undefined);
   }
 
   /**
@@ -1402,7 +1406,11 @@ export class HookReceiver {
     this.respond(res, result.ok ? 200 : 409, result);
   }
 
-  private handleHookEvent(body: Record<string, unknown>, res: ServerResponse): void {
+  private handleHookEvent(
+    body: Record<string, unknown>,
+    res: ServerResponse,
+    respondBy: number | undefined,
+  ): void {
     // `hook_event_name` is the CLI's real field; the camelCase names are aliases kept for
     // internal senders and existing tests.
     const event = str(body.hook_event_name) ?? str(body.event) ?? str(body.hookEventName);
@@ -1419,11 +1427,11 @@ export class HookReceiver {
       return;
     }
     if (event === this.eventNames.stop) {
-      this.handleStopOrNotification(body, res, 'stop');
+      this.handleStopOrNotification(body, res, 'stop', respondBy);
       return;
     }
     if (event === this.eventNames.notification) {
-      this.handleStopOrNotification(body, res, 'notification');
+      this.handleStopOrNotification(body, res, 'notification', respondBy);
       return;
     }
     if (event === this.eventNames.postToolUse) {
@@ -1431,7 +1439,7 @@ export class HookReceiver {
       return;
     }
     if (event === this.eventNames.userPromptSubmit) {
-      this.handleUserPromptSubmit(body, res, event);
+      this.handleUserPromptSubmit(body, res, event, respondBy);
       return;
     }
     if (event === this.eventNames.stopFailure) {
@@ -1600,6 +1608,7 @@ export class HookReceiver {
     // hook timeout (600s default) outlasts our hold window — see DEFAULT_PERMISSION_HOLD_MS.
     const timer = setTimeout(() => this.lapseHeldPermission(requestId), this.permissionHoldMs);
     timer.unref();
+    this.sendHoldHeaders(res);
     this.heldPermissions.set(requestId, {
       res,
       timer,
@@ -1685,6 +1694,7 @@ export class HookReceiver {
 
     const timer = setTimeout(() => this.lapseHeldQuestion(requestId), this.questionHoldMs);
     timer.unref();
+    this.sendHoldHeaders(res);
     this.heldQuestions.set(requestId, {
       res,
       timer,
@@ -1788,6 +1798,7 @@ export class HookReceiver {
     body: Record<string, unknown>,
     res: ServerResponse,
     event: 'stop' | 'notification',
+    respondBy: number | undefined,
   ): void {
     const sessionId = str(body.session_id) ?? str(body.sessionId);
     // A managed session's lifecycle already reaches the phone as session.status/session.output
@@ -1814,7 +1825,7 @@ export class HookReceiver {
       // normal neutral answer, exactly as when nothing is queued.
       let steering: string | undefined;
       try {
-        steering = this.takeSteering?.(sessionId);
+        steering = this.replyInTime(respondBy) ? this.takeSteering?.(sessionId) : undefined;
       } catch (err) {
         this.logger.warn(
           { event, sessionId, err },
@@ -1979,6 +1990,7 @@ export class HookReceiver {
     body: Record<string, unknown>,
     res: ServerResponse,
     event: string,
+    respondBy: number | undefined,
   ): void {
     const sessionId = str(body.session_id) ?? str(body.sessionId);
     // Same suppression as Stop, checked first: a managed session's steering already delivers
@@ -1994,7 +2006,7 @@ export class HookReceiver {
       // never-fail-a-hook contract this whole file upholds). Swallow it and answer with no
       // context, exactly as when nothing is queued.
       try {
-        steering = this.takeSteering?.(sessionId);
+        steering = this.replyInTime(respondBy) ? this.takeSteering?.(sessionId) : undefined;
       } catch (err) {
         this.logger.warn(
           { event, sessionId, err },
@@ -2020,8 +2032,18 @@ export class HookReceiver {
     );
   }
 
+  private replyInTime(respondBy: number | undefined): boolean {
+    return respondBy === undefined || this.clock() < respondBy - STEERING_REPLY_MARGIN_MS;
+  }
+
+  // Early headers tell the forwarder this answer is held, which lifts its deadline.
+  private sendHoldHeaders(res: ServerResponse): void {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.flushHeaders();
+  }
+
   private respond(res: ServerResponse, status: number, body: unknown): void {
-    res.writeHead(status, { 'content-type': 'application/json' });
+    if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));
   }
 }

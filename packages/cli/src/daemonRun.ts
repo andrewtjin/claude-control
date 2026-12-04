@@ -629,7 +629,8 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
     // find this daemon (the port is OS-assigned per run, so it must be published, not derived).
     // Rewritten every start; the shutdown handler removes it so a stopped daemon leaves no
     // stale pointer. The secret file is the auth gate — this only answers "where".
-    publishHookEndpoint: (port) => writeHookEndpoint(hookEndpointPath(dataDir), { port }),
+    publishHookEndpoint: (port) =>
+      writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid }),
     // Absolute token counts for `/stats` on the phone, read from the transcripts Claude Code
     // writes under this same config dir. Local file reads only; the bot receives only the sums.
     scanTranscripts: (sinceMs) => readTranscriptTurns({ claudeDir: paths.claudeDir, sinceMs }),
