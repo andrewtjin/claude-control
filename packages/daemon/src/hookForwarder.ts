@@ -63,7 +63,7 @@ const http = require('http');
 
 const CONNECT_TIMEOUT_MS = 400;
 
-// The most a slow daemon may cost a session per hook; a held answer's early headers lift it.
+// The most a slow daemon may cost a session per hook; the daemon's early headers lift it.
 const RESPONSE_DEADLINE_MS = 500;
 
 // Events whose RESPONSE carries a decision back into the session. Every other
@@ -171,8 +171,9 @@ process.stdin.on('end', () => {
   }
   // Unknown/unparsable events ride the response: never guess that an answer is ignorable.
   const awaitResponse = typeof event !== 'string' || RESPONSE_EVENTS.indexOf(event) >= 0;
-  // So the daemon never spends queued steering on a reply this script has stopped waiting for.
-  if (awaitResponse) headers['x-cctl-respond-by'] = String(Date.now() + RESPONSE_DEADLINE_MS);
+  // On hrtime, which every process shares and a wall-clock step cannot move.
+  const nowMs = Number(process.hrtime.bigint() / 1000000n);
+  if (awaitResponse) headers['x-cctl-respond-by'] = String(nowMs + RESPONSE_DEADLINE_MS);
 
   const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/', headers });
   let connected = false;

@@ -315,7 +315,7 @@ const API_ERROR_CARD_COOLDOWN_MS = 5 * 60_000;
  *  command (a build, a long test run), not just the approval round-trip. */
 const OUTPUT_WATCH_TTL_MS = 10 * 60_000;
 
-// A hook handled later than this is answered after its forwarder has given up on the reply.
+// Room for early headers to reach a forwarder before its deadline; a hook handled later is late.
 const LATE_REPLY_MARGIN_MS = 100;
 
 /** Upper bound on armed output watches — each remote allow arms exactly one, so hitting this
@@ -1514,7 +1514,7 @@ export class HookReceiver {
       return;
     }
     // The terminal already shows this prompt, so a phone card for it would answer nothing.
-    if (!this.replyInTime(respondBy)) {
+    if (!this.claimReply(res, respondBy)) {
       this.logger.info({ sessionId, tool }, 'permission hook arrived after its forwarder gave up');
       this.respond(res, 200, {});
       return;
@@ -1615,7 +1615,6 @@ export class HookReceiver {
     // hook timeout (600s default) outlasts our hold window — see DEFAULT_PERMISSION_HOLD_MS.
     const timer = setTimeout(() => this.lapseHeldPermission(requestId), this.permissionHoldMs);
     timer.unref();
-    this.sendHoldHeaders(res);
     this.heldPermissions.set(requestId, {
       res,
       timer,
@@ -1701,7 +1700,6 @@ export class HookReceiver {
 
     const timer = setTimeout(() => this.lapseHeldQuestion(requestId), this.questionHoldMs);
     timer.unref();
-    this.sendHoldHeaders(res);
     this.heldQuestions.set(requestId, {
       res,
       timer,
@@ -1832,7 +1830,7 @@ export class HookReceiver {
       // normal neutral answer, exactly as when nothing is queued.
       let steering: string | undefined;
       try {
-        steering = this.replyInTime(respondBy) ? this.takeSteering?.(sessionId) : undefined;
+        steering = this.claimReply(res, respondBy) ? this.takeSteering?.(sessionId) : undefined;
       } catch (err) {
         this.logger.warn(
           { event, sessionId, err },
@@ -2013,7 +2011,7 @@ export class HookReceiver {
       // never-fail-a-hook contract this whole file upholds). Swallow it and answer with no
       // context, exactly as when nothing is queued.
       try {
-        steering = this.replyInTime(respondBy) ? this.takeSteering?.(sessionId) : undefined;
+        steering = this.claimReply(res, respondBy) ? this.takeSteering?.(sessionId) : undefined;
       } catch (err) {
         this.logger.warn(
           { event, sessionId, err },
@@ -2039,14 +2037,13 @@ export class HookReceiver {
     );
   }
 
-  private replyInTime(respondBy: number | undefined): boolean {
-    return respondBy === undefined || this.clock() < respondBy - LATE_REPLY_MARGIN_MS;
-  }
-
-  // Early headers tell the forwarder this answer is held, which lifts its deadline.
-  private sendHoldHeaders(res: ServerResponse): void {
+  // Early headers lift the forwarder's deadline, so anything done after the claim is still read.
+  private claimReply(res: ServerResponse, respondBy: number | undefined): boolean {
+    const nowMs = Number(process.hrtime.bigint() / 1_000_000n);
+    if (respondBy !== undefined && nowMs >= respondBy - LATE_REPLY_MARGIN_MS) return false;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.flushHeaders();
+    return true;
   }
 
   private respond(res: ServerResponse, status: number, body: unknown): void {
