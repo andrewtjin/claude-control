@@ -1,14 +1,4 @@
 // Tests for the hook forwarder script — the program every installed hook command runs.
-//
-// The forwarder is a standalone child process by design (Claude Code spawns it per hook
-// event), so these tests exercise it exactly that way: write the real script to a temp data
-// dir, spawn it under the real node binary, and speak to it over real loopback sockets. The
-// policies under test are the ones the module exists for: no-network fast path when the
-// endpoint file is absent, connect-ONLY timeout (a slow response must still be delivered —
-// permission answers are long-polls, steering rides Stop), verbatim response passthrough on
-// stdout for PermissionRequest/Stop, fire-and-forget for Notification/PostToolUse (exit on
-// flush; a busy daemon can never stall a tool call, yet the body still arrives),
-// stale-endpoint self-healing, and the rate-limited daemon-down notice on UserPromptSubmit.
 
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
@@ -17,8 +7,11 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { EnvelopeDraft } from '@claude-control/shared-protocol';
 import { hookEndpointPath, writeHookEndpoint } from './hookEndpoint.js';
 import { HOOK_FORWARDER_SOURCE, hookForwarderPath, writeHookForwarder } from './hookForwarder.js';
+import { HookReceiver } from './hookReceiver.js';
+import { Store } from './store.js';
 
 const SECRET_ARG = 'x-claude-control-secret: shh';
 
@@ -227,27 +220,13 @@ describe('hook forwarder script', () => {
   it('UserPromptSubmit rides the response — its additionalContext must reach the session, not fire-and-forget', async () => {
     const responseBody =
       '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"go"}}';
-    // Delay past the connect timeout: a fire-and-forget forwarder would already have exited,
-    // so a delivered response here proves this event rides it like PermissionRequest/Stop.
-    const { server, port } = await startServer(responseBody, 1000);
+    // Fire-and-forget never prints a response, so a printed one proves this event rides it.
+    const { server, port } = await startServer(responseBody, 200);
     try {
       await writeHookEndpoint(hookEndpointPath(dataDir), { port });
       const payload = '{"hook_event_name":"UserPromptSubmit","session_id":"s-1"}';
       const result = await runForwarder(scriptPath, payload);
       expect(result).toEqual({ code: 0, stdout: responseBody, stderr: '' });
-    } finally {
-      server.close();
-    }
-  }, 15_000);
-
-  it('a response slower than the connect timeout is still delivered — the timeout bounds the CONNECT only', async () => {
-    // 1s delay ≫ the script's 400ms connect timeout; a total-time cap would sever this
-    // (and with it every held-permission long-poll).
-    const { server, port } = await startServer('{"ok":true}', 1000);
-    try {
-      await writeHookEndpoint(hookEndpointPath(dataDir), { port });
-      const result = await runForwarder(scriptPath, '{"hook_event_name":"PermissionRequest"}');
-      expect(result).toEqual({ code: 0, stdout: '{"ok":true}', stderr: '' });
     } finally {
       server.close();
     }
@@ -278,13 +257,11 @@ describe('hook forwarder script', () => {
   }, 20_000);
 
   it('an unparsable payload rides the response — never guess that an answer is ignorable', async () => {
-    const { server, port } = await startServer('{"ok":true}', 600);
+    const { server, port } = await startServer('{"ok":true}', 200);
     try {
       await writeHookEndpoint(hookEndpointPath(dataDir), { port });
-      const startedAt = Date.now();
       const result = await runForwarder(scriptPath, 'not json at all');
       expect(result).toEqual({ code: 0, stdout: '{"ok":true}', stderr: '' });
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(600);
     } finally {
       server.close();
     }
@@ -397,6 +374,24 @@ describe('hook forwarder script', () => {
       expect(existsSync(hookEndpointPath(dataDir))).toBe(false);
     }, 15_000);
 
+    it('a refused connect to a daemon whose process is alive keeps its endpoint and stays silent', async () => {
+      // Dropping a busy daemon's endpoint would switch off every later hook until it re-published.
+      const { server, port } = await startServer('unused');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid });
+      expect(await runForwarder(scriptPath, PROMPT)).toEqual(silent);
+      expect(existsSync(hookEndpointPath(dataDir))).toBe(true);
+      expect(existsSync(noticePath())).toBe(false);
+    }, 15_000);
+
+    it('a refused connect to a daemon whose process is gone → the notice, and the endpoint is removed', async () => {
+      const { server, port } = await startServer('unused');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: await exitedPid() });
+      expectNotice(await runForwarder(scriptPath, PROMPT));
+      expect(existsSync(hookEndpointPath(dataDir))).toBe(false);
+    }, 15_000);
+
     it('never on per-tool events or Stop: those stay silent with no marker written', async () => {
       for (const event of ['PostToolUse', 'Notification', 'Stop', 'PermissionRequest']) {
         const result = await runForwarder(scriptPath, `{"hook_event_name":"${event}"}`);
@@ -440,4 +435,133 @@ describe('hook forwarder script', () => {
       server.close();
     }
   });
+
+  describe('a stalled daemon never freezes the session', () => {
+    const STALL_MS = 5000;
+    // Far below the stall, with room for two node startups on a loaded box.
+    const FREEZE_BOUND_MS = 3000;
+    const STEERING = 'go left';
+    let store: Store;
+    let receiver: HookReceiver;
+    let queued: Map<string, string>;
+    let emitted: EnvelopeDraft[];
+    let stallNextHook: boolean;
+
+    beforeEach(async () => {
+      store = new Store(':memory:');
+      queued = new Map();
+      emitted = [];
+      stallNextHook = false;
+      receiver = new HookReceiver({
+        store,
+        secret: 'shh',
+        emit: (draft) => emitted.push(draft),
+        daemonId: () => 'daemon-1',
+        permissionHoldMs: 10_000,
+        // Blocks the receiver's loop the way a slow poll phase or a starved daemon does.
+        onSessionSeen: () => {
+          if (!stallNextHook) return;
+          stallNextHook = false;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, STALL_MS);
+        },
+      });
+      receiver.setSteeringSource((sessionId) => {
+        const text = queued.get(sessionId);
+        queued.delete(sessionId);
+        return text;
+      });
+      const port = await receiver.listen(0);
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid });
+    });
+
+    afterEach(async () => {
+      await receiver.close();
+      store.close();
+    });
+
+    const steered = {
+      Stop: { decision: 'block', reason: STEERING },
+      UserPromptSubmit: {
+        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: STEERING },
+      },
+    };
+    for (const [event, delivered] of Object.entries(steered)) {
+      it(`${event} returns within the deadline with no output; its steering waits for the next hook`, async () => {
+        const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+        queued.set('s-1', STEERING);
+        stallNextHook = true;
+        const late = await runTimed(scriptPath, payload);
+        expect(late).toMatchObject({ code: 0, stdout: '' });
+        expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        expect(queued.get('s-1')).toBe(STEERING);
+
+        const next = await runForwarder(scriptPath, payload);
+        expect(JSON.parse(next.stdout)).toEqual(delivered);
+        expect(queued.size).toBe(0);
+      }, 30_000);
+    }
+
+    it('PermissionRequest hands the prompt back to the terminal within the deadline', async () => {
+      stallNextHook = true;
+      const late = await runTimed(
+        scriptPath,
+        '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}',
+      );
+      expect(late).toMatchObject({ code: 0, stdout: '' });
+      expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+    }, 30_000);
+
+    it('a permission the daemon holds is answered however long the phone takes', async () => {
+      const pending = runForwarder(
+        scriptPath,
+        '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}',
+      );
+      await until(() => emitted.some((e) => e.type === 'permission.request'), 10_000);
+      const request = emitted.find((e) => e.type === 'permission.request');
+      if (request?.type !== 'permission.request') throw new Error('unreachable');
+      // Well past the forwarder's deadline: only the daemon's hold keeps it waiting.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      receiver.resolvePermission(request.payload.requestId, 'allow');
+      const result = await pending;
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } },
+      });
+    }, 30_000);
+  });
 });
+
+function exitedPid(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', '']);
+    child.on('error', reject);
+    child.on('exit', () => resolve(child.pid ?? -1));
+  });
+}
+
+// Timed from another process: this one's loop, which hosts the receiver, is stalled on purpose.
+function runTimed(
+  scriptPath: string,
+  payload: string,
+): Promise<{ code: number | null; stdout: string; elapsedMs: number }> {
+  const timer = `
+const { spawn } = require('node:child_process');
+const startedAt = Date.now();
+const child = spawn(process.execPath, [process.argv[1], '--secret-header', process.argv[2]]);
+let stdout = '';
+child.stdout.on('data', (chunk) => (stdout += chunk));
+child.on('close', (code) => {
+  process.stdout.write(JSON.stringify({ code, stdout, elapsedMs: Date.now() - startedAt }));
+});
+child.stdin.end(process.env.HOOK_PAYLOAD);
+`;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', timer, scriptPath, SECRET_ARG], {
+      env: { ...envWithoutConfigDir(), HOOK_PAYLOAD: payload },
+    });
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', () => resolve(JSON.parse(out) as Awaited<ReturnType<typeof runTimed>>));
+  });
+}
