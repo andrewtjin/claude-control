@@ -682,6 +682,12 @@ export function buildProgram(): Command {
           hasLeases,
           hasLeases ? olderInstallReason() : undefined,
         ),
+        checkDaemonScopeSupport(
+          'fallback',
+          report,
+          heartbeat,
+          rules.some((r) => r.fallback === false),
+        ),
         checkVersionSkew(VERSION, daemonBuild, heartbeat.state === 'alive'),
       );
       // Windows only: flag a PowerShell `claude` wrapper whose embedded node/cctl paths have gone

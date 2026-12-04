@@ -110,6 +110,7 @@ export interface RuleStep {
   /** The members as the file names them, resolved here. */
   include: MemberTarget[];
   exclude: MemberTarget[];
+  fallback?: false;
   /** Members of the rule in the file that name no account of the file nor of this machine. */
   dropped: string[];
   /** Why the rule is not sent to the engine, when it is not. */
@@ -175,7 +176,7 @@ export interface PlanInput {
   /** What the engine would do with the rules; called only when some rule is sent to it. */
   planRules: PlanRules;
   /** Why rules cannot be written right now (an older daemon is running), by scope kind. */
-  rulesBlocked?: { folder?: string; alias?: string };
+  rulesBlocked?: { folder?: string; alias?: string; fallback?: string };
   /** The environment the daemon is started from here, to say when it overrides a saved setting. */
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -431,7 +432,8 @@ function earlySkip(
     (rule.folders.length > 0 ? input.rulesBlocked?.folder : undefined) ??
     (rule.aliases.length > 0
       ? (input.rulesBlocked?.alias ?? input.rulesBlocked?.folder)
-      : undefined);
+      : undefined) ??
+    (rule.fallback === false ? input.rulesBlocked?.fallback : undefined);
   if (blocked !== undefined) return blocked;
   // The file named the same account on both sides under two names (its login and its label): no
   // vault can hold that, and dropping either side would change what the rule means.
@@ -463,6 +465,7 @@ function draftRules(input: PlanInput, steps: readonly AccountStep[]): RuleStep[]
       include: [],
       exclude: [],
       dropped: [],
+      ...(rule.fallback === false ? { fallback: false as const } : {}),
       origin: rule.origin ?? scopesOrigin(rule),
       ...(rule.label.trim() !== '' && rule.label !== defaultRuleLabel(rule)
         ? { label: rule.label }
@@ -533,6 +536,7 @@ export function ruleSpec(
     ...(absent.length > 0 ? { absent } : {}),
     include: ids(step.include),
     exclude: ids(step.exclude),
+    ...(step.fallback === false ? { fallback: false as const } : {}),
     ...(step.label !== undefined ? { label: step.label } : {}),
     ...(step.origin !== undefined ? { origin: step.origin } : {}),
   };
@@ -804,12 +808,14 @@ function describeMembers(
   include: readonly string[],
   exclude: readonly string[],
   names: ReportNames,
+  fallbackOff = false,
 ): string {
   const parts: string[] = [];
   const list = (ids: readonly string[]): string =>
     ids.map((id) => safe(names.labelOf(id))).join(', ');
   if (include.length > 0) parts.push(`include ${list(include)}`);
   if (exclude.length > 0) parts.push(`exclude ${list(exclude)}`);
+  if (fallbackOff) parts.push('fallback off');
   return parts.join('; ');
 }
 
@@ -892,7 +898,12 @@ export function ruleLines(
   switch (verdict.kind) {
     case 'create':
     case 'grow': {
-      const members = describeMembers(verdict.include, verdict.exclude, names);
+      const members = describeMembers(
+        verdict.include,
+        verdict.exclude,
+        names,
+        verdict.fallbackOff === true,
+      );
       return {
         lines: [
           `${where}: ${writeVerb(verdict.kind, tense)}${members !== '' ? `, ${members}` : ''}` +

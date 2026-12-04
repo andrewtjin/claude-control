@@ -77,6 +77,7 @@ const engine = vi.hoisted(() => ({
   excludeInFolder: vi.fn(),
   resetFolder: vi.fn(),
   renameFolderRule: vi.fn(),
+  setFolderFallback: vi.fn(),
   ensureRuleLive: vi.fn(),
   activate: vi.fn((id: string): Promise<ActivateResult> =>
     Promise.reject(new Error(`activate(${id})`)),
@@ -573,6 +574,85 @@ describe('cctl folder reset', () => {
     const r = await runCli(['folder', 'reset', research]);
     expect(r.exited).toBe(true);
     expect(r.err).toContain('has no folder rule');
+  });
+});
+
+describe('cctl folder fallback', () => {
+  const fallbackReport: SettingsReport = {
+    ...supportedReport,
+    settings: [
+      ...supportedReport.settings,
+      { name: 'folder fallback switch', value: 'supported', source: 'default' },
+    ],
+  };
+
+  it('turns fallback off: the folder stays on its own accounts, shared ones still by hand', async () => {
+    const off = ruleOn(research, { include: ['e'], fallback: false });
+    engine.setFolderFallback.mockResolvedValueOnce({ rule: off, was: true });
+    engine.listRules.mockResolvedValue([off]);
+    const r = await runCli(['folder', 'fallback', research, 'off']);
+    expect(r.exited).toBe(false);
+    expect(engine.setFolderFallback).toHaveBeenCalledWith(research, false);
+    expect(r.out).toContain(
+      `Fallback off for ${research}: it stays on its own accounts (E) and waits when they are out.`,
+    );
+    expect(r.out).toContain(
+      `A shared account still runs there by hand: cctl switch <account> --folder ${shellQuote(research)}`,
+    );
+  });
+
+  it('turns fallback on', async () => {
+    const on = ruleOn(research, { include: ['e'] });
+    engine.setFolderFallback.mockResolvedValueOnce({ rule: on, was: false });
+    engine.listRules.mockResolvedValue([on]);
+    const r = await runCli(['folder', 'fallback', research, 'on']);
+    expect(engine.setFolderFallback).toHaveBeenCalledWith(research, true);
+    expect(r.out).toContain(
+      `Fallback on for ${research}: when its own accounts can take no more work, it uses the ` +
+        'shared accounts it inherits.',
+    );
+  });
+
+  it('says when nothing changed', async () => {
+    const off = ruleOn(research, { include: ['e'], fallback: false });
+    engine.setFolderFallback.mockResolvedValueOnce({ rule: off, was: false });
+    const r = await runCli(['folder', 'fallback', research, 'off']);
+    expect(r.out).toContain(`Fallback is already off for ${research}.`);
+  });
+
+  it('refuses a state other than on or off, changing nothing', async () => {
+    const r = await runCli(['folder', 'fallback', research, 'maybe']);
+    expect(r.exited).toBe(true);
+    expect(r.err).toContain('on or off');
+    expect(engine.setFolderFallback).not.toHaveBeenCalled();
+  });
+
+  it('refuses fallback off while a running daemon predates the switch, which would ignore it', async () => {
+    await daemonRunning(supportedReport);
+    const r = await runCli(['folder', 'fallback', research, 'off']);
+    expect(r.exited).toBe(true);
+    expect(r.err).toContain('predates the folder fallback switch');
+    expect(r.err).toContain('Nothing was changed.');
+    expect(engine.setFolderFallback).not.toHaveBeenCalled();
+  });
+
+  it('goes ahead with a running daemon that has the switch', async () => {
+    await daemonRunning(fallbackReport);
+    const off = ruleOn(research, { include: ['e'], fallback: false });
+    engine.setFolderFallback.mockResolvedValueOnce({ rule: off, was: true });
+    const r = await runCli(['folder', 'fallback', research, 'off']);
+    expect(r.exited).toBe(false);
+    expect(engine.setFolderFallback).toHaveBeenCalledWith(research, false);
+  });
+
+  it('turns fallback on whatever the daemon, since an older one already falls back', async () => {
+    await daemonRunning(supportedReport);
+    engine.setFolderFallback.mockResolvedValueOnce({
+      rule: ruleOn(research, { include: ['e'] }),
+      was: false,
+    });
+    const r = await runCli(['folder', 'fallback', research, 'on']);
+    expect(r.exited).toBe(false);
   });
 });
 

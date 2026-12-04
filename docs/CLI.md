@@ -159,6 +159,10 @@ this plan; a dry run always exits 0):
     rule that cannot be used here still counts: a rule here holding it fails the rule too, since
     making it on the rest would split it.
 
+  A rule whose fallback is off arrives off, and turns off the rule here it grows; an import
+  never turns fallback back on. While the daemon here predates the switch, such a rule is
+  skipped, as it would keep moving the folder onto shared accounts.
+
   A scope that cannot be used here is left out, and listed: its folder does not exist here, is
   a network folder (those are never looked up from a file), is a folder of another platform, or
   is one no rule may cover (a drive root, the home folder, cctl's own folders). Once it can be,
@@ -253,7 +257,12 @@ A ruled folder runs in its **own slot** (its own login, in a profile dir cctl pr
 so its pool is: its included accounts first, then the rest of the shared pool minus what
 it excludes. Global exclusions and quarantined logins are honored as everywhere else.
 When every included account is out, the folder falls back to an inherited shared account,
-and it returns to an included one as soon as that has usage again. One account is live in
+and it returns to an included one as soon as that has usage again. "Out" means it can take no
+more work: an included account past the usual auto-switch trigger keeps the folder until it
+reaches its limit, since a hop moves the folder's sessions to another account.
+`cctl folder fallback <folder> off` keeps the folder on its own accounts even then: it waits,
+the phone gets an alert, and a shared account runs there only when you switch one in by
+hand. One account is live in
 one place at a time: a shared account live in another slot is skipped, and when two
 places want the last free account, the global slot keeps it and the folder waits (the
 phone gets an alert naming the folder). Memories, settings, skills, plugins, MCP servers
@@ -267,6 +276,7 @@ cctl folder exclude <folder> <accounts> --force         # ...even if that emptie
 cctl folder reset <folder> <account>[,<account>...]     # take accounts back out of a folder's rule
 cctl folder reset <folder>                              # remove the folder's rule entirely
 cctl folder rename <folder> <name>                      # change the name the folder's rule is shown by
+cctl folder fallback <folder> on|off                    # whether the folder may use shared accounts unattended
 cctl folders                                            # every rule: includes, excludes, live account, pool
 ```
 
@@ -298,6 +308,9 @@ Every change says what it did:
   it with part of their id appended; a rename that would change another rule's profile name,
   or give this rule one another rule already gets, is refused and says which rule is in the
   way.
+- `fallback off` names the accounts the folder stays on and how to run a shared one there by
+  hand; it moves nothing. It is refused for a folder that includes no account, and while the
+  running daemon predates it. A rule whose last included account is removed turns it back on.
 
 Several folders may include the same account: they share it, and it is live in at most one
 of them at a time. A folder that only excludes still gets its own slot, so it can avoid the

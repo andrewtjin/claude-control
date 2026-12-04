@@ -84,6 +84,7 @@ function engineCreating(asked?: Asked[]): PlanRules {
         scopes: s.scopes,
         include: s.include,
         exclude: s.exclude,
+        ...(s.fallback === false ? { fallbackOff: true as const } : {}),
         leftOut: [],
       })),
       handOffs: [],
@@ -764,6 +765,28 @@ describe('planImport: rules', () => {
     );
     expect(blocked.rules[0]!.skip).toBe('old daemon (alias)');
     expect(looked).toEqual([]);
+  });
+
+  it("asks the engine for a rule's fallback off and says so on the rule's line", async () => {
+    const asked: Asked[] = [];
+    const p = payload({
+      accounts,
+      rules: [fileRule({ folders: ['/proj'], include: ['u-work'], fallback: false })],
+    });
+    const plan = await planImport(input({ payload: p, planRules: engineCreating(asked) }));
+    expect(asked[0]!.specs[0]!.fallback).toBe(false);
+    expect(renderImportPlan(plan)).toContain('folder /proj: create, include work; fallback off');
+  });
+
+  it('skips a rule with fallback off whole while the daemon here predates the switch', async () => {
+    const rules = [
+      fileRule({ folders: ['/proj'], include: ['u-work'], fallback: false }),
+      fileRule({ folders: ['/other'], include: ['u-home'] }),
+    ];
+    const plan = await planImport(
+      input({ payload: payload({ accounts, rules }), rulesBlocked: { fallback: 'old daemon' } }),
+    );
+    expect(plan.rules.map((r) => r.skip)).toEqual(['old daemon', undefined]);
   });
 
   it('notes a file from another platform when it carries rules', async () => {

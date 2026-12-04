@@ -1101,6 +1101,20 @@ describe('rules travel whole', () => {
     expect(rule!.activeId).toBe(xb.id);
   });
 
+  it('keeps a rule with fallback off off on the machine it lands on', async () => {
+    const a = await machine();
+    const x = await a.engine.addAccount('x', bundle('X1', 'u-x'));
+    await a.engine.addAccount('s', bundle('S1', 'u-s'));
+    const p1 = await folder(a, 'p1');
+    const made = await a.vault.createRule({ folders: [p1], include: [x.id] });
+    await a.vault.setRuleFallback(made.id, false);
+    const file = join(a.root, 'f');
+    await runExport(file, exportAll, a.deps);
+    const b = await machine();
+    expect(await importInto(b, file)).toEqual({ failed: 0 });
+    expect((await b.engine.listRules())[0]!.fallback).toBe(false);
+  });
+
   it("does not let one new rule's slot take an account a later rule includes", async () => {
     const a = await machine();
     const x = await a.engine.addAccount('x', bundle('X1', 'u-x'));

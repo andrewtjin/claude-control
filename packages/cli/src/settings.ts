@@ -51,6 +51,7 @@ import {
   FOLDER_RULES_SUPPORTED,
   SESSION_ALIAS_RULES_REPORT_ROW,
   SESSION_LEASES_REPORT_ROW,
+  FOLDER_FALLBACK_REPORT_ROW,
 } from './folderRulesSupport.js';
 
 export type { SettingRow } from '@claude-control/shared-protocol';
@@ -780,6 +781,13 @@ export function resolveDaemonConfig(
       value: FOLDER_RULES_SUPPORTED,
       source: 'default',
       detail: 'cctl claude --account: one account per terminal',
+    },
+    {
+      // A capability: the CLI refuses fallback off while a running daemon's report lacks it.
+      name: FOLDER_FALLBACK_REPORT_ROW,
+      value: FOLDER_RULES_SUPPORTED,
+      source: 'default',
+      detail: 'cctl folder fallback: keep a folder on its own accounts',
     },
     {
       name: 'auto-switch',

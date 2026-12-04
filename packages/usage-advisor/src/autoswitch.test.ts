@@ -838,6 +838,52 @@ describe('decideAutoSwitch — a tiered pool (a folder rule: included accounts f
     expect(decision?.targetAccountId).toBe('sh2');
   });
 
+  it('stays on its own account past the trigger while it can still take work', () => {
+    // 96% of the 5h window, fresh: the inherited account is healthier, but the folder stays home.
+    const accounts = [
+      acct('inc1', { active: true, fetchedAtMs: NOW }, [
+        { kind: 'session', percent: 96, resetsAt: NOW + 2 * H },
+        { kind: 'weekly_all', percent: 50, resetsAt: NOW + 48 * H },
+      ]),
+      healthy('sh1', 10, 20),
+    ];
+    expect(decideAutoSwitch(accounts, NOW, {}, tiers(['inc1']))).toBeNull();
+    // A flat pool hops on the same numbers.
+    expect(decideAutoSwitch(accounts, NOW)?.targetAccountId).toBe('sh1');
+  });
+
+  it('leaves its own account at the stale trigger when its snapshot cannot show the wall', () => {
+    const accounts = [
+      acct('inc1', { active: true, fetchedAtMs: NOW - 20 * 60_000 }, [
+        { kind: 'session', percent: 90, resetsAt: NOW + 2 * H },
+        { kind: 'weekly_all', percent: 50, resetsAt: NOW + 48 * H },
+      ]),
+      healthy('sh1', 10, 20),
+    ];
+    expect(decideAutoSwitch(accounts, NOW, {}, tiers(['inc1']))?.targetAccountId).toBe('sh1');
+  });
+
+  it('counts a full Fable cap as the wall exactly while the cap counts', () => {
+    const fableOut = acct('inc1', { active: true }, [
+      { kind: 'session', percent: 10, resetsAt: NOW + 2 * H },
+      { kind: 'weekly_all', percent: 60, resetsAt: NOW + 48 * H },
+      { kind: 'weekly_scoped', percent: 100, resetsAt: NOW + 48 * H },
+    ]);
+    const accounts = [fableOut, healthy('sh1', 10, 20)];
+    expect(decideAutoSwitch(accounts, NOW, {}, tiers(['inc1']))?.targetAccountId).toBe('sh1');
+    expect(
+      decideAutoSwitch(accounts, NOW, { fableCapTriggers: false }, tiers(['inc1'])),
+    ).toBeNull();
+    // Past the trigger but short of the cap: home still serves Fable.
+    const fableNear = acct('inc1', { active: true }, [
+      { kind: 'weekly_all', percent: 60, resetsAt: NOW + 48 * H },
+      { kind: 'weekly_scoped', percent: 95, resetsAt: NOW + 48 * H },
+    ]);
+    expect(
+      decideAutoSwitch([fableNear, healthy('sh1', 10, 20)], NOW, {}, tiers(['inc1'])),
+    ).toBeNull();
+  });
+
   it('greedy never leaves the included tier for a sooner-resetting inherited account', () => {
     const accounts = [healthy('inc1', 30, 100, true), healthy('sh1', 10, 5)];
     expect(decideAutoSwitch(accounts, NOW, { greedy: true }, tiers(['inc1']))).toBeNull();

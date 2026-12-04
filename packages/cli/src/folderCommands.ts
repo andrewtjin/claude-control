@@ -382,6 +382,7 @@ export function buildPoolView(
     liveElsewhere: e.liveElsewhere === null ? null : slotName(e.liveElsewhere, rules),
     quarantined: false,
     autoTarget: e.autoTarget,
+    ...(e.byHandOnly ? { byHandOnly: true as const } : {}),
   });
   const dead = (a: StoredAccount, source: PoolEntryView['source']): PoolEntryView => ({
     label: a.label,
@@ -458,6 +459,7 @@ async function buildRuleView(
     ...((rule.aliases ?? []).length > 0 ? { aliases: rule.aliases } : {}),
     include: rule.include.map((id) => labelOf(picture.accounts, id)),
     exclude: rule.exclude.map((id) => labelOf(picture.accounts, id)),
+    ...(rule.fallback === false ? { fallbackOff: true as const } : {}),
     live: buildLiveView(liveId, rule, picture.accounts),
     pool: await rulePoolView(engine, rule, picture),
     profileDir: ruleProfilePath(defaultPaths().vaultDir, rule.id),
@@ -932,6 +934,29 @@ function stillReservedLines(
   return lines;
 }
 
+export function describeFallback(
+  rule: FolderRule,
+  was: boolean,
+  on: boolean,
+  accounts: readonly AccountView[],
+): string {
+  const where = foldersOf(rule);
+  if (was === on) return `Fallback is already ${on ? 'on' : 'off'} for ${where}.`;
+  if (on) {
+    return (
+      `Fallback on for ${where}: when its own accounts can take no more work, it uses the ` +
+      'shared accounts it inherits.'
+    );
+  }
+  const own = sanitizeForTerminal(labelsOf(accounts, rule.include));
+  const folder = rule.folders[0];
+  return [
+    `Fallback off for ${where}: it stays on its own accounts (${own}) and waits when they are out.`,
+    '  A shared account still runs there by hand: cctl switch <account> --folder ' +
+      `${folder === undefined ? '<folder>' : shellQuote(folder)}`,
+  ].join('\n');
+}
+
 /** `cctl folder reset`'s report. `before` is the folder's rule as it was, so the report can say
  *  which named accounts were included and which excluded; `liveAfter` is the slot's live account
  *  now (a surviving rule only). */
@@ -1135,7 +1160,7 @@ export function buildFolderCommands(program: Command): void {
   const folder = program
     .command('folder')
     .description(
-      'give a folder (and everything under it) its own rule over the shared pool: include, exclude, reset, rename',
+      'give a folder (and everything under it) its own rule over the shared pool: include, exclude, fallback, reset, rename',
     );
 
   // -------------------------------------------------------------------------
@@ -1250,6 +1275,22 @@ export function buildFolderCommands(program: Command): void {
       await refuseProfileNameMove(engine, folderArg, label);
       const { rule, from } = await engineCall(() => engine.renameFolderRule(folderArg, label));
       process.stdout.write(describeRename(rule, from, await engine.listRules()) + '\n');
+    });
+
+  folder
+    .command('fallback <folder> <state>')
+    .description(
+      'on (the default): once its own accounts can take no more work, a folder uses the shared ' +
+        'accounts it inherits; off: it stays on its own accounts, shared ones by hand only',
+    )
+    .action(async (folderArg: string, state: string) => {
+      if (state !== 'on' && state !== 'off') fail(`fallback is on or off, not "${state}"`);
+      const on = state === 'on';
+      // Off is what an older daemon would ignore; on is what it already does.
+      if (!on) await refuseOnOlderDaemonFor('fallback');
+      const engine = buildEngine();
+      const { rule, was } = await engineCall(() => engine.setFolderFallback(folderArg, on));
+      process.stdout.write(describeFallback(rule, was, on, await engine.listAllAccounts()) + '\n');
     });
 
   // -------------------------------------------------------------------------

@@ -480,6 +480,11 @@ const SCOPE_CHECKS: Record<GatedScope, { name: string; none: string; honored: st
     none: 'no parallel session to check',
     honored: 'the running daemon reads parallel sessions',
   },
+  fallback: {
+    name: 'daemon-folder-fallback',
+    none: 'no folder with fallback off to check',
+    honored: 'the running daemon keeps folders with fallback off on their own accounts',
+  },
 };
 
 /** Whether the running daemon reads a kind of rule a rules file holds right now (see

@@ -42,6 +42,7 @@ export interface PoolEntryView {
   awaitsLogin?: true;
   /** False for a shared account excluded from auto-switch: usable by hand, never picked unattended. */
   autoTarget: boolean;
+  byHandOnly?: true;
 }
 
 /** The account live in a slot and how it got there. `outside` is a login the slot's pool does not
@@ -62,6 +63,7 @@ export interface FolderRuleView {
   include: string[];
   /** Labels of the shared accounts the folder must not use. */
   exclude: string[];
+  fallbackOff?: true;
   /** The account live in the rule's slot, or null when the slot holds none. */
   live: SlotLiveView | null;
   pool: PoolEntryView[];
@@ -93,6 +95,7 @@ function poolEntryNotes(e: PoolEntryView, showSource: boolean): string[] {
   if (e.liveElsewhere !== null) notes.push(`live in ${sanitizeForTerminal(e.liveElsewhere)}`);
   // A dead login is never a target anyway; saying so twice adds nothing.
   if (e.quarantined) notes.push('quarantined');
+  else if (e.byHandOnly) notes.push('by hand only');
   else if (!e.autoTarget) notes.push('not an auto-switch target');
   return notes;
 }
@@ -250,9 +253,16 @@ function labelList(labels: readonly string[], empty: string): string {
 /** The lines every full rule view shares (`cctl folders`, `cctl where`): includes, excludes, live,
  *  pool. Labels are padded to one column. */
 function ruleBodyLines(view: FolderRuleView, palette: Palette): string[] {
+  const folder = view.folders[0];
   return [
     `  includes: ${labelList(view.include, 'nothing (no account is reserved to it)')}`,
     `  excludes: ${labelList(view.exclude, 'nothing')}`,
+    ...(view.fallbackOff
+      ? [
+          '  fallback: off (shared accounts by hand only: cctl switch <account> --folder ' +
+            `${folder === undefined ? '<folder>' : shellQuote(folder)})`,
+        ]
+      : []),
     `  live:     ${describeSlotLive(view.live, view.pool, ruleSlotKind(view), palette)}`,
     `  pool:     ${poolLines(view.pool, palette, 12).join('\n')}`,
   ];

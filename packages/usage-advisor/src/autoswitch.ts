@@ -51,6 +51,7 @@
 // still rotates windows across equal accounts once the active one genuinely nears the wall.
 
 import { humanizeDuration, roundPct } from './format.js';
+import { assessAccount } from './availability.js';
 import { effectiveLimits, LIMIT_NOUN, policyLimits, worstLimit } from './limits.js';
 import { selectWeeklyBudget } from './weekly.js';
 import type { AccountUsageInput, LimitInput } from './types.js';
@@ -213,10 +214,6 @@ export interface DecideAutoSwitchOptions {
  *
  * With `opts.preferredIds` the pool is TIERED, which is how a folder rule's slot uses its own
  * included accounts first and the shared pool it inherits only as a fallback:
- *   - on a preferred account, the slot rotates among the preferred ones exactly as a flat pool
- *     would (greedy included); it falls back to the rest only on the low-quota trigger, when no
- *     preferred account is a candidate. Greedy never leaves the preferred tier: a sooner weekly
- *     reset on an inherited account is no reason to stop using the folder's own accounts;
  *   - off the preferred tier (in fallback), the slot RETURNS to the best preferred candidate as
  *     soon as there is one, whatever the active account's numbers say; until then it rotates
  *     among the rest as a flat pool would.
@@ -248,8 +245,18 @@ export function decideAutoSwitch(
   }
   return (
     decideWithin(accounts, now, policy, preferredTargets) ??
-    decideWithin(accounts, now, { ...policy, greedy: false }, fallbackTargets)
+    // Past the trigger alone a folder keeps its own account: a hop moves its open sessions.
+    (staysHome(active, now, policy)
+      ? null
+      : decideWithin(accounts, now, { ...policy, greedy: false }, fallbackTargets))
   );
+}
+
+function staysHome(active: AccountUsageInput, now: number, policy: AutoSwitchPolicy): boolean {
+  // A stale snapshot cannot show the wall arriving, so the usual stale trigger decides.
+  const staleAfterMs = policy.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
+  const stale = active.fetchedAtMs !== undefined && now - active.fetchedAtMs >= staleAfterMs;
+  return !stale && assessAccount(active, now, policy).usable;
 }
 
 /**

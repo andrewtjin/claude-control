@@ -781,6 +781,59 @@ describe('importRules: a rule an earlier import made part way', () => {
   });
 });
 
+describe("importRules: a rule's fallback switch", () => {
+  const ORIGIN = '0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d';
+
+  it('creates a rule with fallback off when the file has it off', async () => {
+    const h = await harness();
+    const x = await h.engine.addAccount('x', bundle('X1', 'u-x', NOW + HOUR));
+    await h.engine.addAccount('s', bundle('S1', 'u-s', NOW + HOUR));
+    const p1 = await ruleFolder(h, 'p1');
+    const res = await h.engine.importRules([
+      { scopes: [{ kind: 'folder', folder: p1 }], include: [x.id], exclude: [], fallback: false },
+    ]);
+    expect(res.plan.rules[0]).toMatchObject({ kind: 'create', fallbackOff: true });
+    expect(res.outcomes[0]).toMatchObject({ ok: true, created: true });
+    expect((await h.engine.listRules())[0]!.fallback).toBe(false);
+  });
+
+  it('turns it off on the rule here that has everything else, and never turns it back on', async () => {
+    const h = await harness();
+    const x = await h.engine.addAccount('x', bundle('X1', 'u-x', NOW + HOUR));
+    await h.engine.addAccount('s', bundle('S1', 'u-s', NOW + HOUR));
+    const p1 = await ruleFolder(h, 'p1');
+    const spec: ImportRuleSpec = {
+      scopes: [{ kind: 'folder', folder: p1 }],
+      include: [x.id],
+      exclude: [],
+      origin: ORIGIN,
+    };
+    await h.engine.importRules([spec]);
+
+    const off = await h.engine.importRules([{ ...spec, fallback: false }]);
+    expect(off.plan.rules[0]).toMatchObject({ kind: 'grow', include: [], fallbackOff: true });
+    expect(off.outcomes[0]).toMatchObject({ ok: true, created: false });
+    expect((await h.engine.listRules())[0]!.fallback).toBe(false);
+
+    const on = await h.engine.importRules([spec]);
+    expect(on.plan.rules[0]).toMatchObject({ kind: 'unchanged' });
+    expect((await h.engine.listRules())[0]!.fallback).toBe(false);
+  });
+
+  it('leaves it on for a rule that would have no account of its own to stay on', async () => {
+    const h = await harness();
+    await h.engine.addAccount('x', bundle('X1', 'u-x', NOW + HOUR));
+    const s = await h.engine.addAccount('s', bundle('S1', 'u-s', NOW + HOUR));
+    const p1 = await ruleFolder(h, 'p1');
+    const res = await h.engine.importRules([
+      { scopes: [{ kind: 'folder', folder: p1 }], include: [], exclude: [s.id], fallback: false },
+    ]);
+    expect(res.plan.rules[0]).toMatchObject({ kind: 'create' });
+    expect(res.plan.rules[0]).not.toHaveProperty('fallbackOff');
+    expect((await h.engine.listRules())[0]!.fallback).toBeUndefined();
+  });
+});
+
 describe('importRules: a rule lands whole or not at all', () => {
   const ORIGIN = '0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d';
   const OTHER = '0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e';

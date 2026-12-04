@@ -66,7 +66,8 @@ run `npm prefix -g` and add the printed path (or its `bin` subfolder) to `PATH`.
   watching. One consent prompt at setup, none afterwards.
 - **Give a folder its own accounts.** `cctl folder include <folder> <account>` reserves
   an account to a project (and everything under it): sessions there use it first, fall back
-  to the shared pool when it is out, and no other folder can spend it. `cctl folder exclude`
+  to the shared pool when it is out (or never, with `cctl folder fallback <folder> off`), and
+  no other folder can spend it. `cctl folder exclude`
   keeps a folder off accounts it must not use; `cctl folders` shows every rule and who is
   live where. Memories, skills, plugins and settings stay shared, and a guard catches a
   session launched on an account the folder must not use before it runs. Background

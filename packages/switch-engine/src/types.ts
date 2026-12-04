@@ -210,6 +210,8 @@ export interface FolderRule {
    *  names no shared account right now (reserved since, or removed by a build that does not know
    *  rules) is inert: it takes effect again only if that account is shared again. */
   exclude: string[];
+  // false: inherited shared accounts may still be held, but only switched in by hand.
+  fallback?: false;
   /** The account currently live in this rule's slot, or `null` when none is: an included account, or
    *  an inherited shared one while every included account is out. */
   activeId: string | null;
@@ -304,6 +306,8 @@ export interface PoolEntry {
    *  account the operator excluded from auto-switch globally. An included account is always a
    *  target in its rule's slot — the inclusion overrides the global exclusion there. */
   autoTarget: boolean;
+  // Inherited under fallback off: never seated unattended, not even as a last resort.
+  byHandOnly?: true;
   /** Another slot the account is live in right now (token-aware), or `null`. An account live
    *  elsewhere is in the pool but not AVAILABLE to this slot: no account is live in two slots. */
   liveElsewhere: SlotId | null;
@@ -493,6 +497,8 @@ export interface ImportRuleSpec {
   absent?: RuleScopeRef[];
   include: string[];
   exclude: string[];
+  // false turns the rule's fallback off; an import never turns it back on.
+  fallback?: false;
   /** The display name of a rule this creates. */
   label?: string;
   /** The rule's identity across machines (see {@link FolderRule.origin}). The rule here carrying it
@@ -563,6 +569,7 @@ export type ImportRuleVerdict =
       scopes: RuleScopeRef[];
       include: string[];
       exclude: string[];
+      fallbackOff?: true;
       leftOut: ImportLeftOut[];
     }
   | {
@@ -574,6 +581,7 @@ export type ImportRuleVerdict =
       /** The members it gains. */
       include: string[];
       exclude: string[];
+      fallbackOff?: true;
       leftOut: ImportLeftOut[];
     }
   | { kind: 'unchanged'; reason: string; rule?: FolderRule; leftOut: ImportLeftOut[] }

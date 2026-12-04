@@ -172,6 +172,19 @@ describe('buildPoolView', () => {
     expect(view[4]).toMatchObject({ source: 'inherited', quarantined: true });
   });
 
+  it('carries a by-hand-only entry of a rule whose fallback is off', () => {
+    const off = rule('r1', { include: ['e'], fallback: false });
+    const view = buildPoolView(
+      off,
+      [poolEntry(e, { source: 'include' }), poolEntry(a, { autoTarget: false, byHandOnly: true })],
+      'e',
+      [a, e],
+      [off],
+    );
+    expect(view[1]).toMatchObject({ label: 'A', autoTarget: false, byHandOnly: true });
+    expect(view[0]?.byHandOnly).toBeUndefined();
+  });
+
   it('builds the global pool from shared accounts only', () => {
     const view = buildPoolView(
       undefined,

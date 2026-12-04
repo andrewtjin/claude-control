@@ -103,6 +103,23 @@ describe('buildExportPayload', () => {
     });
   });
 
+  it("carries a rule's fallback switch only while it is off", () => {
+    const build = (r: FolderRule) =>
+      buildExportPayload({
+        accounts: [work],
+        allAccounts: [work],
+        bundles: new Map(),
+        rules: [r],
+        config: undefined,
+        nowMs: 1,
+        cctlVersion: 'x',
+        platform: 'linux',
+      }).rules[0]!;
+    const off = build(rule('r1', { folders: ['/p'], include: ['id-work'], fallback: false }));
+    expect(off.fallback).toBe(false);
+    expect('fallback' in build(rule('r1', { folders: ['/p'], include: ['id-work'] }))).toBe(false);
+  });
+
   it('carries the rules a selected account is in, naming every member, selected or not', () => {
     const p = buildExportPayload({
       accounts: [work],
@@ -292,6 +309,14 @@ describe('parseExportPayload: what a crafted file cannot carry', () => {
     const p = payload();
     p.rules[0]!.exclude.push('u-work');
     expect(refusal(p)).toContain('both includes and excludes');
+  });
+
+  it('reads fallback off back, and refuses any other fallback value', () => {
+    const p = payload();
+    p.rules[0]!.fallback = false;
+    expect(parseExportPayload(JSON.stringify(p)).rules[0]!.fallback).toBe(false);
+    expect(refusal({ ...p, rules: [{ ...p.rules[0], fallback: true }] })).toContain('fallback');
+    expect(refusal({ ...p, rules: [{ ...p.rules[0], fallback: 'off' }] })).toContain('fallback');
   });
 
   it('drops a rule member listed twice', () => {
