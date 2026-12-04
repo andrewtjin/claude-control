@@ -253,7 +253,9 @@ A ruled folder runs in its **own slot** (its own login, in a profile dir cctl pr
 so its pool is: its included accounts first, then the rest of the shared pool minus what
 it excludes. Global exclusions and quarantined logins are honored as everywhere else.
 When every included account is out, the folder falls back to an inherited shared account,
-and it returns to an included one as soon as that has usage again. One account is live in
+and it returns to an included one as soon as that has usage again. "Out" means it can take no
+more work: an included account past the usual auto-switch trigger keeps the folder until it
+reaches its limit, since a hop moves the folder's sessions to another account. One account is live in
 one place at a time: a shared account live in another slot is skipped, and when two
 places want the last free account, the global slot keeps it and the folder waits (the
 phone gets an alert naming the folder). Memories, settings, skills, plugins, MCP servers

@@ -51,6 +51,7 @@
 // still rotates windows across equal accounts once the active one genuinely nears the wall.
 
 import { humanizeDuration, roundPct } from './format.js';
+import { assessAccount } from './availability.js';
 import { effectiveLimits, LIMIT_NOUN, policyLimits, worstLimit } from './limits.js';
 import { selectWeeklyBudget } from './weekly.js';
 import type { AccountUsageInput, LimitInput } from './types.js';
@@ -248,8 +249,18 @@ export function decideAutoSwitch(
   }
   return (
     decideWithin(accounts, now, policy, preferredTargets) ??
-    decideWithin(accounts, now, { ...policy, greedy: false }, fallbackTargets)
+    // Past the trigger alone a folder keeps its own account: a hop moves its open sessions.
+    (staysHome(active, now, policy)
+      ? null
+      : decideWithin(accounts, now, { ...policy, greedy: false }, fallbackTargets))
   );
+}
+
+function staysHome(active: AccountUsageInput, now: number, policy: AutoSwitchPolicy): boolean {
+  // A stale snapshot cannot show the wall arriving, so the usual stale trigger decides.
+  const staleAfterMs = policy.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
+  const stale = active.fetchedAtMs !== undefined && now - active.fetchedAtMs >= staleAfterMs;
+  return !stale && assessAccount(active, now, policy).usable;
 }
 
 /**

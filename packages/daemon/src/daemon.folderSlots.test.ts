@@ -1420,7 +1420,7 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
       s1: healthyIn(30),
       s2: healthyIn(50),
       s3: healthyIn(1),
-      m1: LOW,
+      m1: SPENT,
     };
     const rig = await createRig({ controls, bodyFor: (id) => bodies[id], withAutoSwitcher: true });
     await rig.start();
@@ -1428,6 +1428,36 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
     // s1 is live in the global slot, s3 is excluded: s2 is the one fallback.
     expect(hopsIn(controls, ruleSlotId('g1'))).toEqual(['s2']);
     expect(hopsIn(controls, 'global')).toEqual([]);
+  });
+
+  it('stays on its own account past the trigger while that account can still take work', async () => {
+    const m1 = view('m1', 'Inc One', 'g1');
+    const s1 = view('s1', 'Shared One');
+    const s2 = view('s2', 'Shared Two');
+    const controls = fakeEngine({
+      accounts: [s1, s2, m1],
+      groups: [folderRule('g1', 'C:/work', [m1], 'm1')],
+      live: new Map<SlotId, string | null>([
+        ['global', 's1'],
+        [ruleSlotId('g1'), 'm1'],
+      ]),
+    });
+    const bodies: Record<string, unknown> = { s1: healthyIn(30), s2: healthyIn(2), m1: LOW };
+    const rig = await createRig({
+      controls,
+      bodyFor: (id) => bodies[id],
+      withAutoSwitcher: true,
+      pollIntervalMs: 25,
+    });
+    await rig.start();
+    await cycles(rig, 4);
+    expect(hopsIn(controls, ruleSlotId('g1'))).toEqual([]);
+
+    // At the wall it leaves.
+    bodies.m1 = SPENT;
+    rig.poller.repollNow('m1');
+    await waitFor(() => hopsIn(controls, ruleSlotId('g1')).length >= 1);
+    expect(hopsIn(controls, ruleSlotId('g1'))).toEqual(['s2']);
   });
 
   it('returns to the included account once it can take work again, with the reason on the notice', async () => {
@@ -1443,7 +1473,7 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
       ]),
       applyActivations: true,
     });
-    const bodies: Record<string, unknown> = { s1: healthyIn(30), s2: healthyIn(50), m1: LOW };
+    const bodies: Record<string, unknown> = { s1: healthyIn(30), s2: healthyIn(50), m1: SPENT };
     const rig = await createRig({
       controls,
       bodyFor: (id) => bodies[id],
@@ -1535,7 +1565,7 @@ describe('folder rules — per-slot auto-switch over the effective pool', () => 
       s1: healthyIn(30),
       s2: healthyIn(2),
       s3: healthyIn(60),
-      m1: LOW,
+      m1: SPENT,
       e1: healthyIn(1),
       m3: SPENT,
     };
