@@ -1,26 +1,22 @@
 // Tests for the hook forwarder script — the program every installed hook command runs.
-//
-// The forwarder is a standalone child process by design (Claude Code spawns it per hook
-// event), so these tests exercise it exactly that way: write the real script to a temp data
-// dir, spawn it under the real node binary, and speak to it over real loopback sockets. The
-// policies under test are the ones the module exists for: no-network fast path when the
-// endpoint file is absent, connect-ONLY timeout (a slow response must still be delivered —
-// permission answers are long-polls, steering rides Stop), verbatim response passthrough on
-// stdout for PermissionRequest/Stop, fire-and-forget for Notification/PostToolUse (exit on
-// flush; a busy daemon can never stall a tool call, yet the body still arrives),
-// stale-endpoint self-healing, and the rate-limited daemon-down notice on UserPromptSubmit.
 
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, ServerResponse, type IncomingMessage, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EnvelopeDraft } from '@claude-control/shared-protocol';
 import { hookEndpointPath, writeHookEndpoint } from './hookEndpoint.js';
 import { HOOK_FORWARDER_SOURCE, hookForwarderPath, writeHookForwarder } from './hookForwarder.js';
+import { HookReceiver } from './hookReceiver.js';
+import { Store } from './store.js';
 
 const SECRET_ARG = 'x-claude-control-secret: shh';
+
+// The clock a hook's deadline is stamped on: monotonic, and the same in every process.
+const monotonicMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
 
 /** The runner's env with CLAUDE_CONFIG_DIR removed — the deterministic "global slot" base a
  *  test starts from before optionally setting the var to a profile dir. */
@@ -79,6 +75,7 @@ function runForwarder(
 interface CapturedRequest {
   headers: IncomingMessage['headers'];
   body: string;
+  receivedAtMs: number;
 }
 
 /** Poll until `cond` holds — the fire-and-forget forwarder exits before the server has
@@ -103,7 +100,7 @@ function startServer(
     let body = '';
     req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
     req.on('end', () => {
-      requests.push({ headers: req.headers, body });
+      requests.push({ headers: req.headers, body, receivedAtMs: monotonicMs() });
       if (!Number.isFinite(delayMs)) return; // never respond
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -163,6 +160,10 @@ describe('hook forwarder script', () => {
       });
       expect(requests[0]?.headers['x-claude-control-secret']).toBe('shh');
       expect(requests[0]?.headers['content-type']).toBe('application/json');
+      const msLeft =
+        Number(requests[0]?.headers['x-cctl-respond-by']) - (requests[0]?.receivedAtMs ?? 0);
+      expect(msLeft).toBeGreaterThan(0);
+      expect(msLeft).toBeLessThanOrEqual(500);
     } finally {
       server.close();
     }
@@ -227,27 +228,13 @@ describe('hook forwarder script', () => {
   it('UserPromptSubmit rides the response — its additionalContext must reach the session, not fire-and-forget', async () => {
     const responseBody =
       '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"go"}}';
-    // Delay past the connect timeout: a fire-and-forget forwarder would already have exited,
-    // so a delivered response here proves this event rides it like PermissionRequest/Stop.
-    const { server, port } = await startServer(responseBody, 1000);
+    // Fire-and-forget never prints a response, so a printed one proves this event rides it.
+    const { server, port } = await startServer(responseBody);
     try {
       await writeHookEndpoint(hookEndpointPath(dataDir), { port });
       const payload = '{"hook_event_name":"UserPromptSubmit","session_id":"s-1"}';
       const result = await runForwarder(scriptPath, payload);
       expect(result).toEqual({ code: 0, stdout: responseBody, stderr: '' });
-    } finally {
-      server.close();
-    }
-  }, 15_000);
-
-  it('a response slower than the connect timeout is still delivered — the timeout bounds the CONNECT only', async () => {
-    // 1s delay ≫ the script's 400ms connect timeout; a total-time cap would sever this
-    // (and with it every held-permission long-poll).
-    const { server, port } = await startServer('{"ok":true}', 1000);
-    try {
-      await writeHookEndpoint(hookEndpointPath(dataDir), { port });
-      const result = await runForwarder(scriptPath, '{"hook_event_name":"PermissionRequest"}');
-      expect(result).toEqual({ code: 0, stdout: '{"ok":true}', stderr: '' });
     } finally {
       server.close();
     }
@@ -278,13 +265,11 @@ describe('hook forwarder script', () => {
   }, 20_000);
 
   it('an unparsable payload rides the response — never guess that an answer is ignorable', async () => {
-    const { server, port } = await startServer('{"ok":true}', 600);
+    const { server, port } = await startServer('{"ok":true}');
     try {
       await writeHookEndpoint(hookEndpointPath(dataDir), { port });
-      const startedAt = Date.now();
       const result = await runForwarder(scriptPath, 'not json at all');
       expect(result).toEqual({ code: 0, stdout: '{"ok":true}', stderr: '' });
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(600);
     } finally {
       server.close();
     }
@@ -397,6 +382,35 @@ describe('hook forwarder script', () => {
       expect(existsSync(hookEndpointPath(dataDir))).toBe(false);
     }, 15_000);
 
+    it('a refused connect to a daemon whose process is alive keeps its endpoint and stays silent', async () => {
+      // Dropping a busy daemon's endpoint would switch off every later hook until it re-published.
+      const { server, port } = await startServer('unused');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid });
+      expect(await runForwarder(scriptPath, PROMPT)).toEqual(silent);
+      expect(existsSync(hookEndpointPath(dataDir))).toBe(true);
+      expect(existsSync(noticePath())).toBe(false);
+    }, 15_000);
+
+    it('a refused connect to a daemon running as another user keeps its endpoint and stays silent', async () => {
+      // Signalling it fails with EPERM, as an elevated daemon does for a hook that is not.
+      const { server, port } = await startServer('unused');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const pid = process.platform === 'win32' ? 4 : 1;
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid });
+      expect(await runForwarder(scriptPath, PROMPT)).toEqual(silent);
+      expect(existsSync(hookEndpointPath(dataDir))).toBe(true);
+      expect(existsSync(noticePath())).toBe(false);
+    }, 15_000);
+
+    it('a refused connect to a daemon whose process is gone → the notice, and the endpoint is removed', async () => {
+      const { server, port } = await startServer('unused');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: await exitedPid() });
+      expectNotice(await runForwarder(scriptPath, PROMPT));
+      expect(existsSync(hookEndpointPath(dataDir))).toBe(false);
+    }, 15_000);
+
     it('never on per-tool events or Stop: those stay silent with no marker written', async () => {
       for (const event of ['PostToolUse', 'Notification', 'Stop', 'PermissionRequest']) {
         const result = await runForwarder(scriptPath, `{"hook_event_name":"${event}"}`);
@@ -440,4 +454,305 @@ describe('hook forwarder script', () => {
       server.close();
     }
   });
+
+  describe('a stalled daemon never freezes the session', () => {
+    const STALL_MS = 5000;
+    // Far below the stall, with room for two node startups on a loaded box.
+    const FREEZE_BOUND_MS = 3000;
+    const STEERING = 'go left';
+    let store: Store;
+    let receiver: HookReceiver;
+    let queued: Map<string, string>;
+    let emitted: EnvelopeDraft[];
+    let port: number;
+    let stallNextHook: boolean;
+    let stallInSteering: boolean;
+    let stallOnEmit: string | undefined;
+    let throwOnEmit: string | undefined;
+    let clockOffsetMs: number;
+    // Blocks the receiver's loop the way a slow poll phase or a starved daemon does.
+    const stall = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+    beforeEach(async () => {
+      store = new Store(':memory:');
+      queued = new Map();
+      emitted = [];
+      stallNextHook = false;
+      stallInSteering = false;
+      stallOnEmit = undefined;
+      throwOnEmit = undefined;
+      clockOffsetMs = 0;
+      receiver = new HookReceiver({
+        store,
+        secret: 'shh',
+        emit: (draft) => {
+          if (draft.type === stallOnEmit) stall(700);
+          if (draft.type === throwOnEmit) throw new Error('emit failed');
+          emitted.push(draft);
+        },
+        daemonId: () => 'daemon-1',
+        clock: () => Date.now() + clockOffsetMs,
+        permissionHoldMs: 10_000,
+        questionHoldMs: 10_000,
+        onSessionSeen: () => {
+          if (!stallNextHook) return;
+          stallNextHook = false;
+          stall(STALL_MS);
+        },
+      });
+      receiver.setSteeringSource((sessionId) => {
+        if (stallInSteering) stall(700);
+        const text = queued.get(sessionId);
+        queued.delete(sessionId);
+        return text;
+      });
+      port = await receiver.listen(0);
+      await writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid });
+    });
+
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await receiver.close();
+      store.close();
+    });
+
+    // Stalls the daemon inside its next response-header write, the step that claims a reply.
+    const stallInNextHeaders = () => {
+      const writeHead = Reflect.get(ServerResponse.prototype, 'writeHead') as () => ServerResponse;
+      vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementationOnce(function (
+        this: ServerResponse,
+        ...args: unknown[]
+      ) {
+        stall(1500);
+        return Reflect.apply(writeHead, this, args) as ServerResponse;
+      });
+    };
+
+    const steered = {
+      Stop: { decision: 'block', reason: STEERING },
+      UserPromptSubmit: {
+        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: STEERING },
+      },
+    };
+    for (const [event, delivered] of Object.entries(steered)) {
+      it(`${event} returns within the deadline with no output; its steering waits for the next hook`, async () => {
+        const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+        queued.set('s-1', STEERING);
+        stallNextHook = true;
+        const late = await runTimed(scriptPath, payload);
+        expect(late).toMatchObject({ code: 0, stdout: '' });
+        expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        expect(queued.get('s-1')).toBe(STEERING);
+
+        const next = await runForwarder(scriptPath, payload);
+        expect(JSON.parse(next.stdout)).toEqual(delivered);
+        expect(queued.size).toBe(0);
+      }, 30_000);
+
+      it(`${event}: steering taken just before the daemon stalls reaches the session exactly once`, async () => {
+        const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+        queued.set('s-1', STEERING);
+        stallInSteering = true;
+        const first = await runTimed(scriptPath, payload);
+        stallInSteering = false;
+        const next = await runForwarder(scriptPath, payload);
+        expect(first.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        expect([first.stdout, next.stdout].filter((out) => out.includes(STEERING))).toHaveLength(1);
+        expect(queued.size).toBe(0);
+      }, 30_000);
+
+      it(`${event}: steering claimed while the daemon stalls writing the claim reaches the session exactly once`, async () => {
+        const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+        queued.set('s-1', STEERING);
+        stallInNextHeaders();
+        const first = await runTimed(scriptPath, payload);
+        const next = await runForwarder(scriptPath, payload);
+        expect(first.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        expect([first.stdout, next.stdout].filter((out) => out.includes(STEERING))).toHaveLength(1);
+        expect(queued.size).toBe(0);
+      }, 30_000);
+    }
+
+    it('a permission claimed while the daemon stalls writing the claim pushes no phone card', async () => {
+      stallInNextHeaders();
+      const payload = {
+        hook_event_name: 'PermissionRequest',
+        session_id: 's-1',
+        tool_name: 'Bash',
+      };
+      const late = await runTimed(scriptPath, JSON.stringify(payload));
+      expect(late).toMatchObject({ code: 0, stdout: '' });
+      expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+      expect(emitted.map((e) => e.type)).not.toContain('permission.request');
+    }, 30_000);
+
+    it('a daemon error after it claimed the reply still ends the hook', async () => {
+      throwOnEmit = 'permission.request';
+      const payload =
+        '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}';
+      const result = await runTimed(scriptPath, payload);
+      expect(result.code).toBe(0);
+      expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+    }, 30_000);
+
+    for (const event of ['Stop', 'PostToolUse']) {
+      it(`${event} still reaches a daemon that stalled before reading it`, async () => {
+        const { server, port: stalledPort, requests } = await startServer('{"ok":true}');
+        server.once('connection', () => stall(STALL_MS));
+        try {
+          await writeHookEndpoint(hookEndpointPath(dataDir), {
+            port: stalledPort,
+            pid: process.pid,
+          });
+          const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+          const result = await runTimed(scriptPath, payload);
+          expect(result).toMatchObject({ code: 0, stdout: '' });
+          expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+          await until(() => requests.length === 1);
+          expect(JSON.parse(requests[0]?.body ?? '')).toMatchObject({ hook_event_name: event });
+        } finally {
+          server.close();
+        }
+      }, 30_000);
+    }
+
+    it('a prompt too large for the socket buffers still returns when the daemon stalls before reading it', async () => {
+      const { server, port: stalledPort } = await startServer('{"ok":true}');
+      server.once('connection', () => stall(STALL_MS));
+      try {
+        await writeHookEndpoint(hookEndpointPath(dataDir), { port: stalledPort, pid: process.pid });
+        const prompt = 'x'.repeat(32 * 1024 * 1024);
+        const payload = JSON.stringify({
+          hook_event_name: 'UserPromptSubmit',
+          session_id: 's-1',
+          prompt,
+        });
+        const result = await runTimed(scriptPath, payload);
+        expect(result).toMatchObject({ code: 0, stdout: '' });
+        expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+      } finally {
+        server.close();
+      }
+    }, 30_000);
+
+    it('a wall clock set back does not make a late hook look in time', async () => {
+      clockOffsetMs = -10_000;
+      queued.set('s-1', STEERING);
+      stallNextHook = true;
+      const late = await runTimed(scriptPath, '{"hook_event_name":"Stop","session_id":"s-1"}');
+      expect(late).toMatchObject({ code: 0, stdout: '' });
+      expect(queued.get('s-1')).toBe(STEERING);
+    }, 30_000);
+
+    it('a hook handled less than the margin before its deadline is answered as late', async () => {
+      queued.set('s-1', STEERING);
+      const post = async (msLeft: number) => {
+        const response = await fetch(`http://127.0.0.1:${port}/`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-claude-control-secret': 'shh',
+            'x-cctl-respond-by': String(monotonicMs() + msLeft),
+          },
+          body: '{"hook_event_name":"Stop","session_id":"s-1"}',
+        });
+        return response.text();
+      };
+      expect(await post(50)).not.toContain(STEERING);
+      expect(queued.get('s-1')).toBe(STEERING);
+      expect(await post(400)).toContain(STEERING);
+    });
+
+    it('a late permission whose claim headers went out is still answered, with no phone card', async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-claude-control-secret': 'shh',
+          'x-cctl-respond-by': String(monotonicMs() + 50),
+        },
+        body: '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}',
+        signal: AbortSignal.timeout(FREEZE_BOUND_MS),
+      });
+      expect(await response.text()).toBe('{}');
+      expect(emitted.map((e) => e.type)).not.toContain('permission.request');
+    });
+
+    const prompts = {
+      'permission.request': { tool_name: 'Bash' },
+      'question.request': {
+        tool_name: 'AskUserQuestion',
+        tool_input: { questions: [{ question: 'Which color?', options: [{ label: 'teal' }] }] },
+      },
+    };
+    for (const [card, fields] of Object.entries(prompts)) {
+      it(`a ${card} prompt goes back to the terminal within the deadline, with no phone card`, async () => {
+        stallNextHook = true;
+        const payload = { hook_event_name: 'PermissionRequest', session_id: 's-1', ...fields };
+        const late = await runTimed(scriptPath, JSON.stringify(payload));
+        expect(late).toMatchObject({ code: 0, stdout: '' });
+        expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        // A card for a prompt nobody waits on could be approved, and the approval would go nowhere.
+        expect(emitted.map((e) => e.type)).not.toContain(card);
+      }, 30_000);
+    }
+
+    for (const [card, fields] of Object.entries(prompts)) {
+      it(`a held ${card}, its card pushed while the daemon stalls, is answered however long the phone takes`, async () => {
+        stallOnEmit = card;
+        const payload = { hook_event_name: 'PermissionRequest', session_id: 's-1', ...fields };
+        const pending = runForwarder(scriptPath, JSON.stringify(payload));
+        await until(() => emitted.some((e) => e.type === card), 10_000);
+        // Well past the forwarder's deadline: only the daemon's hold keeps it waiting.
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const request = emitted.find((e) => e.type === card);
+        if (request?.type === 'permission.request') {
+          receiver.resolvePermission(request.payload.requestId, 'allow');
+        } else if (request?.type === 'question.request') {
+          receiver.resolveQuestion(request.payload.requestId, [
+            { question: 'Which color?', selected: ['teal'] },
+          ]);
+        }
+        const result = await pending;
+        expect(result.code).toBe(0);
+        expect(result.stdout).toContain(card === 'permission.request' ? '"allow"' : 'teal');
+      }, 30_000);
+    }
+  });
 });
+
+function exitedPid(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', '']);
+    child.on('error', reject);
+    child.on('exit', () => resolve(child.pid ?? -1));
+  });
+}
+
+// Timed from another process: this one's loop, which hosts the receiver, is stalled on purpose.
+function runTimed(
+  scriptPath: string,
+  payload: string,
+): Promise<{ code: number | null; stdout: string; elapsedMs: number }> {
+  const timer = `
+const { spawn } = require('node:child_process');
+const startedAt = Date.now();
+const child = spawn(process.execPath, [process.argv[1], '--secret-header', process.argv[2]]);
+let stdout = '';
+child.stdout.on('data', (chunk) => (stdout += chunk));
+child.on('close', (code) => {
+  process.stdout.write(JSON.stringify({ code, stdout, elapsedMs: Date.now() - startedAt }));
+});
+process.stdin.pipe(child.stdin);
+`;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', timer, scriptPath, SECRET_ARG], {
+      env: envWithoutConfigDir(),
+    });
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', () => resolve(JSON.parse(out) as Awaited<ReturnType<typeof runTimed>>));
+    child.stdin.end(payload);
+  });
+}

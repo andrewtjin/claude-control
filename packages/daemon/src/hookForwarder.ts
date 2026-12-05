@@ -18,17 +18,6 @@
 //     port that failed — a daemon restarting mid-flight re-publishes the file for its new
 //     port, and an unguarded unlink would hide that healthy receiver from every later hook
 //     (live-observed; the daemon's periodic re-publish is the second layer of defense).
-//   - Connected: what happens next depends on WHETHER THE EVENT'S RESPONSE CARRIES ANYTHING.
-//     PermissionRequest answers are long-poll decisions, and Stop/UserPromptSubmit answers
-//     deliver operator steering (Stop: {"decision":"block","reason":…}; UserPromptSubmit:
-//     {"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}), so those three ride
-//     the response with NO deadline and print it to stdout verbatim. Notification and
-//     PostToolUse answers are always an ignored {ok:true} — for those the script exits as soon
-//     as the request body has been handed to the connected socket (fire-and-forget), so a
-//     daemon whose event loop is momentarily busy can NEVER stall a tool call: the kernel owns
-//     delivery from that point and the daemon reads the event when it gets there. An
-//     unrecognized or unparsable event rides the response — correctness over speed for
-//     anything unknown.
 //
 // A daemon that is down must not stay invisible: every hook silently becoming a no-op is how a
 // dead daemon (and auto-switch with it) went unnoticed for days. So on the two daemon-down
@@ -64,17 +53,21 @@ export const HOOK_FORWARDER_SOURCE = `'use strict';
 // claude-control hook forwarder (written by the daemon; safe to delete — it is
 // re-created on daemon start). Forwards the Claude Code hook payload on stdin
 // to the local daemon's loopback receiver. PermissionRequest/Stop/UserPromptSubmit
-// responses are awaited and printed (decisions and steering ride them); everything
-// else is fire-and-forget once the body reaches the socket. No daemon (no endpoint
-// file, or nothing listening) => exit 0 quickly, with a rate-limited notice on
-// UserPromptSubmit so the outage is seen.
+// responses are awaited up to a deadline and printed (decisions and steering ride
+// them); everything else is fire-and-forget once the body reaches the socket. No
+// daemon (no endpoint file, or nothing listening) => exit 0 quickly, with a
+// rate-limited notice on UserPromptSubmit so the outage is seen.
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 
-// Bounds the CONNECT only, never the response wait: permission answers are
-// long-polls and steering rides the response body.
 const CONNECT_TIMEOUT_MS = 400;
+
+// The most a slow daemon may cost a session per hook; the daemon's early headers lift it.
+const RESPONSE_DEADLINE_MS = 500;
+
+// The close waits on unsent bytes, so a daemon that stopped reading would hold it forever.
+const CLOSE_GRACE_MS = 100;
 
 // Events whose RESPONSE carries a decision back into the session. Every other
 // event's response is an ignored ack, so waiting for it would only re-couple
@@ -93,6 +86,12 @@ const DOWN_NOTICE =
 
 function bail() {
   process.exit(0);
+}
+
+// An exit with the socket open resets it on Windows, discarding a request the daemon has not read yet.
+function closeThenExit(socket) {
+  setTimeout(bail, CLOSE_GRACE_MS);
+  socket.end(bail);
 }
 
 // The daemon is not there. Say so on a UserPromptSubmit unless a session already did within
@@ -117,12 +116,24 @@ function daemonDown(event) {
 }
 
 let port;
+let daemonPid;
 try {
   const parsed = JSON.parse(fs.readFileSync(endpointFile, 'utf8'));
   if (Number.isInteger(parsed.port) && parsed.port > 0) port = parsed.port;
+  daemonPid = parsed.pid;
 } catch {
   // No endpoint file (daemon stopped cleanly, or never started) or unreadable: no network.
   // The payload is still read below, only to learn whether this event carries the notice.
+}
+
+function daemonAlive() {
+  if (!Number.isInteger(daemonPid) || daemonPid <= 0) return false;
+  try {
+    process.kill(daemonPid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
 }
 const flagIndex = process.argv.indexOf('--secret-header');
 const headerArg = flagIndex >= 0 ? process.argv[flagIndex + 1] : undefined;
@@ -169,6 +180,9 @@ process.stdin.on('end', () => {
   }
   // Unknown/unparsable events ride the response: never guess that an answer is ignorable.
   const awaitResponse = typeof event !== 'string' || RESPONSE_EVENTS.indexOf(event) >= 0;
+  // On hrtime, which every process shares and a wall-clock step cannot move.
+  const nowMs = Number(process.hrtime.bigint() / 1000000n);
+  if (awaitResponse) headers['x-cctl-respond-by'] = String(nowMs + RESPONSE_DEADLINE_MS);
 
   const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/', headers });
   let connected = false;
@@ -180,7 +194,7 @@ process.stdin.on('end', () => {
   // flushed to it. From there the kernel owns delivery — a busy daemon reads the event when
   // its loop frees up, and this process's exit cannot lose gracefully-closed TCP data.
   function maybeDone() {
-    if (!awaitResponse && connected && flushed) process.exit(0);
+    if (!awaitResponse && connected && flushed) closeThenExit(req.socket);
   }
   req.on('socket', (socket) => {
     socket.on('connect', () => {
@@ -196,6 +210,8 @@ process.stdin.on('end', () => {
   req.on('error', () => {
     clearTimeout(connectTimer);
     if (!connected) {
+      // A live daemon that did not accept in time is slow, not gone: keep its endpoint, say nothing.
+      if (daemonAlive()) bail();
       // Nothing listening behind a published endpoint: crash leftover. Drop the
       // stale file so later events skip straight to the no-network fast path —
       // but ONLY if it still names the port that just failed. A daemon restart
@@ -212,7 +228,16 @@ process.stdin.on('end', () => {
     bail();
   });
   if (awaitResponse) {
+    let answered = false;
+    // A reply already sitting in the socket is read in this loop turn, before setImmediate runs.
+    const deadline = setTimeout(() => {
+      setImmediate(() => {
+        if (!answered) closeThenExit(req.socket);
+      });
+    }, RESPONSE_DEADLINE_MS);
     req.on('response', (res) => {
+      answered = true;
+      clearTimeout(deadline);
       res.pipe(process.stdout);
       res.on('end', () => process.exit(0));
       res.on('error', bail);

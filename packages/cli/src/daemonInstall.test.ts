@@ -45,12 +45,14 @@ describe('queryDaemonTask', () => {
       execute: 'C:\\npm\\cctl.cmd',
       arguments: 'daemon run',
       state: 'Ready',
+      priority: 7,
     });
     expect(queryDaemonTask(run)).toEqual({
       registered: true,
       execute: 'C:\\npm\\cctl.cmd',
       arguments: 'daemon run',
       state: 'Ready',
+      priority: 7,
     });
   });
 
@@ -83,6 +85,7 @@ describe('registerLogonTask', () => {
       arguments: '-d Ubuntu --exec /bin/bash -lc "x"',
       description: "it's ours",
       state: 'Ready',
+      priority: 4,
     });
     const register = scripts.find((s) => s.includes('Register-ScheduledTask'));
     // Every interpolated value goes through PowerShell single-quote escaping.
@@ -114,6 +117,7 @@ describe('registerLogonTask', () => {
       arguments: DAEMON_TASK_ARGUMENTS,
       description: DAEMON_TASK_DESCRIPTION,
       state: 'Ready',
+      priority: 4,
     });
   });
 });
@@ -157,6 +161,7 @@ describe('installDaemonTask', () => {
       execute: shimPath,
       arguments: DAEMON_TASK_ARGUMENTS,
       state: 'Ready',
+      priority: 4,
     });
     const outcome = installDaemonTask({ shimPath, run });
     expect(outcome).toBe('unchanged');
@@ -174,6 +179,19 @@ describe('installDaemonTask', () => {
     const outcome = installDaemonTask({ shimPath, run });
     expect(outcome).toBe('updated');
     expect(current()?.execute).toBe(shimPath);
+  });
+
+  it('re-registers a task left at the default below-normal priority, at normal priority', () => {
+    // An install made before the priority was set is healed by the next `cctl daemon install`.
+    const { run, current, scripts } = fakeTaskScheduler({
+      execute: shimPath,
+      arguments: DAEMON_TASK_ARGUMENTS,
+      state: 'Ready',
+      priority: 7,
+    });
+    expect(installDaemonTask({ shimPath, run })).toBe('updated');
+    expect(scripts.find((s) => s.includes('Register-ScheduledTask'))).toContain('-Priority 4');
+    expect(current()?.priority).toBe(4);
   });
 
   it('updates the task when the arguments have drifted, even if the path matches', () => {

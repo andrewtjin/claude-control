@@ -38,9 +38,7 @@
 //     the ones whose raw bytes contain `"usage"` are decoded and parsed; decoding every
 //     multi-megabyte attachment line into a JS string first costs ~3.5x the whole scan.
 
-import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 /** One assistant turn's recorded token usage. `cacheCreation`/`cacheRead` are kept SEPARATE from
  *  `input` deliberately: they are separate wire fields, they dominate the totals in practice
@@ -96,94 +94,46 @@ export interface ReadTranscriptTurnsOptions {
   sinceMs: number;
 }
 
-/** The byte prefilter (rule 3): a line without these bytes cannot be a turn line, and skipping it
- *  before `toString` is what keeps a 6 GB scan to a few seconds. */
+type ScanMessage =
+  { turns: TranscriptTurn[] } | { done: Omit<TranscriptScan, 'turns'> } | { error: string };
+
+const SCAN_WORKER_SOURCE = String.raw`
+const { parentPort, workerData } = require('node:worker_threads');
+const { createReadStream } = require('node:fs');
+const { readdir, stat } = require('node:fs/promises');
+const { join } = require('node:path');
+
+// The byte prefilter (rule 3): a line without these bytes cannot be a turn line.
 const USAGE_NEEDLE = Buffer.from('"usage"');
 const NEWLINE = 0x0a;
-
-/** Read chunk size. 1 MiB is large enough that a single multi-megabyte attachment line rarely
- *  needs more than a few concatenations, without holding a meaningful amount of memory. */
+// Large enough that a multi-megabyte attachment line rarely needs more than a few concatenations.
 const READ_CHUNK_BYTES = 1 << 20;
+const BATCH_TURNS = 2000;
 
-/**
- * Every `*.jsonl` under `<claudeDir>/projects`, at any depth — top-level session transcripts AND
- * the nested `subagents/**` sub-agent transcripts (see rule 2). A MISSING projects dir means
- * "Claude Code has never run under this config dir" (or "this session has no subagents"), which
- * is an empty result, not an error. Any OTHER directory-level failure (permission denied, a stale
- * mount) is a real gap in the scan and is counted in `dirsUnreadable` rather than swallowed —
- * distinguished by `ENOENT` so the routine "no subagents here" case stays silent.
- */
-async function discoverTranscriptFiles(
-  claudeDir: string,
-): Promise<{ files: string[]; dirsUnreadable: number }> {
-  const found: string[] = [];
+// A missing directory holds nothing; any other listing failure is a gap in the scan, so it counts.
+async function discoverTranscriptFiles(claudeDir) {
+  const files = [];
   let dirsUnreadable = 0;
-  const walk = async (dir: string): Promise<void> => {
+  const walk = async (dir) => {
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') dirsUnreadable++;
+      if (err.code !== 'ENOENT') dirsUnreadable++;
       return;
     }
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await walk(path);
-      else if (entry.name.endsWith('.jsonl')) found.push(path);
+      else if (entry.name.endsWith('.jsonl')) files.push(path);
     }
   };
   await walk(join(claudeDir, 'projects'));
-  return { files: found, dirsUnreadable };
+  return { files, dirsUnreadable };
 }
 
-/** Pull a turn out of one already-parsed line, or `undefined` when the line is not a turn we can
- *  count. Tolerant by construction: an unknown `type`, a missing `message`, a missing `usage`, a
- *  missing/unparseable `timestamp` and a non-numeric token field are all normal shapes in a real
- *  transcript, and each one means "skip this line", never "abort this file". */
-function turnFromLine(
-  parsed: unknown,
-  sessionId: string | null,
-): { turn: TranscriptTurn; messageId: string | null } | null {
-  if (typeof parsed !== 'object' || parsed === null) return null;
-  const line = parsed as Record<string, unknown>;
-  if (line.type !== 'assistant') return null;
-
-  const message = line.message;
-  if (typeof message !== 'object' || message === null) return null;
-  const usage = (message as Record<string, unknown>).usage;
-  if (typeof usage !== 'object' || usage === null) return null;
-
-  const tsMs = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN;
-  if (!Number.isFinite(tsMs)) return null;
-
-  const u = usage as Record<string, unknown>;
-  const message2 = message as Record<string, unknown>;
-  const model = message2.model;
-  const messageId = message2.id;
-  return {
-    turn: {
-      tsMs,
-      sessionId,
-      model: typeof model === 'string' && model !== '' ? model : 'unknown',
-      inputTokens: countOf(u.input_tokens),
-      outputTokens: countOf(u.output_tokens),
-      cacheCreationTokens: countOf(u.cache_creation_input_tokens),
-      cacheReadTokens: countOf(u.cache_read_input_tokens),
-    },
-    messageId: typeof messageId === 'string' && messageId !== '' ? messageId : null,
-  };
-}
-
-/**
- * The session id a transcript file belongs to. Claude Code writes a session's turns to
- * `<claudeDir>/projects/<encoded-cwd>/<session>.jsonl`, and a sub-agent's turns under a nested
- * `<encoded-cwd>/<session>/subagents/` tree (`agent-*.jsonl` at any depth) — a sub-agent's spend is
- * its parent session's, so the id is the `<session>` directory segment before `subagents`. A
- * top-level file's
- * id is its base name without the `.jsonl` extension. Returns `null` for any other shape (which
- * attribution treats as the global slot). Pure string work on the path — no IO.
- */
-export function sessionIdForFile(file: string): string | null {
+// A sub-agent's spend is its parent session's: <session>/subagents/**/agent-*.jsonl.
+function sessionIdForFile(file) {
   const segments = file.split(/[\\/]+/).filter((s) => s !== '');
   const subIdx = segments.lastIndexOf('subagents');
   if (subIdx > 0) {
@@ -196,98 +146,40 @@ export function sessionIdForFile(file: string): string | null {
   return id !== '' ? id : null;
 }
 
-/** A token count from an untrusted field: anything that is not a finite non-negative number reads
- *  as zero. Negative/NaN values would otherwise silently corrupt every total above them. */
-function countOf(value: unknown): number {
+// A negative or NaN count would corrupt every total above it.
+function countOf(value) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/**
- * Scan every local transcript for assistant turns at or after `sinceMs`.
- *
- * Files whose mtime predates the window are skipped WITHOUT being opened: a JSONL transcript is
- * append-only, so its last write time bounds the newest turn it can possibly hold. That is the
- * difference between reading 2.8 GB and 6.3 GB on a real machine. The reverse shortcut — stopping
- * a scan early once an old turn appears — is deliberately NOT taken: it would assume the file is
- * strictly time-ordered, and a wrong assumption there silently undercounts.
- */
-export async function readTranscriptTurns(
-  options: ReadTranscriptTurnsOptions,
-): Promise<TranscriptScan> {
-  const { files, dirsUnreadable } = await discoverTranscriptFiles(options.claudeDir);
-  const scan: TranscriptScan = {
-    turns: [],
-    filesScanned: 0,
-    filesSkippedByMtime: 0,
-    filesUnreadable: 0,
-    malformedLines: 0,
-    duplicateTurns: 0,
-    dirsUnreadable,
+// Every shape that is not a countable turn means "skip this line", never "abort this file".
+function turnFromLine(line, sessionId) {
+  if (typeof line !== 'object' || line === null || line.type !== 'assistant') return null;
+  const message = line.message;
+  if (typeof message !== 'object' || message === null) return null;
+  const usage = message.usage;
+  if (typeof usage !== 'object' || usage === null) return null;
+  const tsMs = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN;
+  if (!Number.isFinite(tsMs)) return null;
+  return {
+    turn: {
+      tsMs,
+      sessionId,
+      model: typeof message.model === 'string' && message.model !== '' ? message.model : 'unknown',
+      inputTokens: countOf(usage.input_tokens),
+      outputTokens: countOf(usage.output_tokens),
+      cacheCreationTokens: countOf(usage.cache_creation_input_tokens),
+      cacheReadTokens: countOf(usage.cache_read_input_tokens),
+    },
+    messageId: typeof message.id === 'string' && message.id !== '' ? message.id : null,
   };
-  // Global across ALL files, not per file — a forked/resumed session copies earlier turns into a
-  // new file, so a per-file set would let those through (see rule 1).
-  const seenMessageIds = new Set<string>();
-
-  for (const file of files) {
-    try {
-      const stats = await stat(file);
-      if (stats.mtimeMs < options.sinceMs) {
-        scan.filesSkippedByMtime++;
-        continue;
-      }
-    } catch {
-      scan.filesUnreadable++;
-      continue;
-    }
-    try {
-      await scanFile(file, sessionIdForFile(file), options.sinceMs, seenMessageIds, scan);
-      scan.filesScanned++;
-    } catch {
-      // Deleted mid-scan, locked, or an IO error: one unreadable file is reported in the counts
-      // and the scan continues. Failing the whole command over it would be the worse trade.
-      scan.filesUnreadable++;
-    }
-  }
-  return scan;
 }
 
-/** Stream one file, appending its in-window turns to `scan`. Splits on the newline BYTE and only
- *  decodes lines whose raw bytes contain the usage needle (rule 3). */
-async function scanFile(
-  file: string,
-  sessionId: string | null,
-  sinceMs: number,
-  seenMessageIds: Set<string>,
-  scan: TranscriptScan,
-): Promise<void> {
-  const handleLine = (bytes: Buffer): void => {
-    if (bytes.length === 0 || !bytes.includes(USAGE_NEEDLE)) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(bytes.toString('utf8'));
-    } catch {
-      scan.malformedLines++; // torn/partial line — skip it, never abort the file
-      return;
-    }
-    const found = turnFromLine(parsed, sessionId);
-    if (!found || found.turn.tsMs < sinceMs) return;
-    if (found.messageId !== null) {
-      if (seenMessageIds.has(found.messageId)) {
-        scan.duplicateTurns++;
-        return;
-      }
-      seenMessageIds.add(found.messageId);
-    }
-    scan.turns.push(found.turn);
-  };
-
-  await new Promise<void>((resolve, reject) => {
+// Splits on the newline BYTE and decodes only the lines carrying the usage needle (rule 3).
+function scanFile(file, handleLine) {
+  return new Promise((resolve, reject) => {
     const stream = createReadStream(file, { highWaterMark: READ_CHUNK_BYTES });
-    // Bytes of the final, still-incomplete line of the previous chunk. Annotated `Buffer` (the
-    // ArrayBufferLike-generic default) because `subarray` widens the backing store's type.
-    let pending: Buffer = Buffer.alloc(0);
-    stream.on('data', (chunk: Buffer | string) => {
-      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    let pending = Buffer.alloc(0);
+    stream.on('data', (bytes) => {
       const buffer = pending.length > 0 ? Buffer.concat([pending, bytes]) : bytes;
       let start = 0;
       for (;;) {
@@ -299,9 +191,99 @@ async function scanFile(
       pending = buffer.subarray(start);
     });
     stream.on('end', () => {
-      if (pending.length > 0) handleLine(pending); // a final line with no trailing newline
+      if (pending.length > 0) handleLine(pending);
       resolve();
     });
     stream.on('error', reject);
+  });
+}
+
+async function scan({ claudeDir, sinceMs }) {
+  const { files, dirsUnreadable } = await discoverTranscriptFiles(claudeDir);
+  const counts = {
+    filesScanned: 0,
+    filesSkippedByMtime: 0,
+    filesUnreadable: 0,
+    malformedLines: 0,
+    duplicateTurns: 0,
+    dirsUnreadable,
+  };
+  // Global across ALL files: a forked or resumed session copies earlier turns into a new file.
+  const seenMessageIds = new Set();
+  let batch = [];
+  for (const file of files) {
+    try {
+      // A transcript is append-only, so its mtime bounds the newest turn it can hold.
+      if ((await stat(file)).mtimeMs < sinceMs) {
+        counts.filesSkippedByMtime++;
+        continue;
+      }
+    } catch {
+      counts.filesUnreadable++;
+      continue;
+    }
+    const sessionId = sessionIdForFile(file);
+    try {
+      await scanFile(file, (bytes) => {
+        if (bytes.length === 0 || !bytes.includes(USAGE_NEEDLE)) return;
+        let parsed;
+        try {
+          parsed = JSON.parse(bytes.toString('utf8'));
+        } catch {
+          counts.malformedLines++;
+          return;
+        }
+        const found = turnFromLine(parsed, sessionId);
+        if (!found || found.turn.tsMs < sinceMs) return;
+        if (found.messageId !== null) {
+          if (seenMessageIds.has(found.messageId)) {
+            counts.duplicateTurns++;
+            return;
+          }
+          seenMessageIds.add(found.messageId);
+        }
+        batch.push(found.turn);
+        if (batch.length >= BATCH_TURNS) {
+          parentPort.postMessage({ turns: batch });
+          batch = [];
+        }
+      });
+      counts.filesScanned++;
+    } catch {
+      // Deleted mid-scan, locked, or an IO error: reported in the counts, and the scan goes on.
+      counts.filesUnreadable++;
+    }
+  }
+  if (batch.length > 0) parentPort.postMessage({ turns: batch });
+  parentPort.postMessage({ done: counts });
+}
+
+scan(workerData).catch((err) => {
+  parentPort.postMessage({ error: String((err && err.stack) || err) });
+});
+`;
+
+// On a worker thread: parsing a window of transcripts on the daemon's loop held every hook.
+export function readTranscriptTurns(options: ReadTranscriptTurnsOptions): Promise<TranscriptScan> {
+  return new Promise((resolve, reject) => {
+    const turns: TranscriptTurn[] = [];
+    const worker = new Worker(SCAN_WORKER_SOURCE, {
+      eval: true,
+      workerData: { claudeDir: options.claudeDir, sinceMs: options.sinceMs },
+    });
+    worker.on('message', (msg: ScanMessage) => {
+      if ('turns' in msg) {
+        for (const turn of msg.turns) turns.push(turn);
+      } else if ('done' in msg) {
+        resolve({ turns, ...msg.done });
+      } else {
+        reject(new Error(`transcript scan failed: ${msg.error}`));
+      }
+    });
+    worker.on('error', reject);
+    // Every message is delivered before 'exit', so this rejects only a worker that died mid-scan.
+    worker.on('exit', (code) => {
+      reject(new Error(`transcript scan worker exited with code ${code} before finishing`));
+    });
   });
 }

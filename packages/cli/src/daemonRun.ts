@@ -12,7 +12,7 @@
 // gets the identical treatment for the identical reason.
 
 import { readFile, rm, writeFile } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { constants, getPriority, hostname, setPriority } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createLogger } from '@claude-control/shared-protocol';
 import {
@@ -358,6 +358,15 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
     sink: DAEMON_LOG_SINK,
     env: loggingEnv,
   });
+  // Tasks registered by older installs start the daemon below normal, which a busy box starves.
+  if (process.platform === 'win32' && getPriority() > constants.priority.PRIORITY_NORMAL) {
+    try {
+      setPriority(constants.priority.PRIORITY_NORMAL);
+      logger.info({}, 'raised the daemon from below-normal to normal priority');
+    } catch (err) {
+      logger.warn({ err }, 'could not raise the daemon to normal priority');
+    }
+  }
 
   // The guard's enforcement mode is resolved (env > config file > default) at EACH snapshot write via
   // this resolver, not cached at construction — so a live `cctl settings set CCTL_BIND_ENFORCE ...`
@@ -629,7 +638,8 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
     // find this daemon (the port is OS-assigned per run, so it must be published, not derived).
     // Rewritten every start; the shutdown handler removes it so a stopped daemon leaves no
     // stale pointer. The secret file is the auth gate — this only answers "where".
-    publishHookEndpoint: (port) => writeHookEndpoint(hookEndpointPath(dataDir), { port }),
+    publishHookEndpoint: (port) =>
+      writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid }),
     // Absolute token counts for `/stats` on the phone, read from the transcripts Claude Code
     // writes under this same config dir. Local file reads only; the bot receives only the sums.
     scanTranscripts: (sinceMs) => readTranscriptTurns({ claudeDir: paths.claudeDir, sinceMs }),
