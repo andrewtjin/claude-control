@@ -563,7 +563,10 @@ describe('hook forwarder script', () => {
         const { server, port: stalledPort, requests } = await startServer('{"ok":true}');
         server.once('connection', () => stall(STALL_MS));
         try {
-          await writeHookEndpoint(hookEndpointPath(dataDir), { port: stalledPort, pid: process.pid });
+          await writeHookEndpoint(hookEndpointPath(dataDir), {
+            port: stalledPort,
+            pid: process.pid,
+          });
           const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
           const result = await runTimed(scriptPath, payload);
           expect(result).toMatchObject({ code: 0, stdout: '' });
@@ -575,6 +578,25 @@ describe('hook forwarder script', () => {
         }
       }, 30_000);
     }
+
+    it('a prompt too large for the socket buffers still returns when the daemon stalls before reading it', async () => {
+      const { server, port: stalledPort } = await startServer('{"ok":true}');
+      server.once('connection', () => stall(STALL_MS));
+      try {
+        await writeHookEndpoint(hookEndpointPath(dataDir), { port: stalledPort, pid: process.pid });
+        const prompt = 'x'.repeat(32 * 1024 * 1024);
+        const payload = JSON.stringify({
+          hook_event_name: 'UserPromptSubmit',
+          session_id: 's-1',
+          prompt,
+        });
+        const result = await runTimed(scriptPath, payload);
+        expect(result).toMatchObject({ code: 0, stdout: '' });
+        expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+      } finally {
+        server.close();
+      }
+    }, 30_000);
 
     it('a wall clock set back does not make a late hook look in time', async () => {
       clockOffsetMs = -10_000;

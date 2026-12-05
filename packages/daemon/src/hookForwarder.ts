@@ -66,6 +66,9 @@ const CONNECT_TIMEOUT_MS = 400;
 // The most a slow daemon may cost a session per hook; the daemon's early headers lift it.
 const RESPONSE_DEADLINE_MS = 500;
 
+// The close waits on unsent bytes, so a daemon that stopped reading would hold it forever.
+const CLOSE_GRACE_MS = 100;
+
 // Events whose RESPONSE carries a decision back into the session. Every other
 // event's response is an ignored ack, so waiting for it would only re-couple
 // tool-call latency to daemon responsiveness.
@@ -83,6 +86,12 @@ const DOWN_NOTICE =
 
 function bail() {
   process.exit(0);
+}
+
+// An exit with the socket open resets it on Windows, discarding a request the daemon has not read yet.
+function closeThenExit(socket) {
+  setTimeout(bail, CLOSE_GRACE_MS);
+  socket.end(bail);
 }
 
 // The daemon is not there. Say so on a UserPromptSubmit unless a session already did within
@@ -185,7 +194,7 @@ process.stdin.on('end', () => {
   // flushed to it. From there the kernel owns delivery — a busy daemon reads the event when
   // its loop frees up, and this process's exit cannot lose gracefully-closed TCP data.
   function maybeDone() {
-    if (!awaitResponse && connected && flushed) process.exit(0);
+    if (!awaitResponse && connected && flushed) closeThenExit(req.socket);
   }
   req.on('socket', (socket) => {
     socket.on('connect', () => {
@@ -223,7 +232,7 @@ process.stdin.on('end', () => {
     // A reply already sitting in the socket is read in this loop turn, before setImmediate runs.
     const deadline = setTimeout(() => {
       setImmediate(() => {
-        if (!answered) bail();
+        if (!answered) closeThenExit(req.socket);
       });
     }, RESPONSE_DEADLINE_MS);
     req.on('response', (res) => {
