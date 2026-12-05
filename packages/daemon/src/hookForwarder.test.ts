@@ -558,6 +558,24 @@ describe('hook forwarder script', () => {
       expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
     }, 30_000);
 
+    for (const event of ['Stop', 'PostToolUse']) {
+      it(`${event} still reaches a daemon that stalled before reading it`, async () => {
+        const { server, port: stalledPort, requests } = await startServer('{"ok":true}');
+        server.once('connection', () => stall(STALL_MS));
+        try {
+          await writeHookEndpoint(hookEndpointPath(dataDir), { port: stalledPort, pid: process.pid });
+          const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+          const result = await runTimed(scriptPath, payload);
+          expect(result).toMatchObject({ code: 0, stdout: '' });
+          expect(result.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+          await until(() => requests.length === 1);
+          expect(JSON.parse(requests[0]?.body ?? '')).toMatchObject({ hook_event_name: event });
+        } finally {
+          server.close();
+        }
+      }, 30_000);
+    }
+
     it('a wall clock set back does not make a late hook look in time', async () => {
       clockOffsetMs = -10_000;
       queued.set('s-1', STEERING);
@@ -651,15 +669,16 @@ child.stdout.on('data', (chunk) => (stdout += chunk));
 child.on('close', (code) => {
   process.stdout.write(JSON.stringify({ code, stdout, elapsedMs: Date.now() - startedAt }));
 });
-child.stdin.end(process.env.HOOK_PAYLOAD);
+process.stdin.pipe(child.stdin);
 `;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', timer, scriptPath, SECRET_ARG], {
-      env: { ...envWithoutConfigDir(), HOOK_PAYLOAD: payload },
+      env: envWithoutConfigDir(),
     });
     let out = '';
     child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
     child.on('error', reject);
     child.on('close', () => resolve(JSON.parse(out) as Awaited<ReturnType<typeof runTimed>>));
+    child.stdin.end(payload);
   });
 }
