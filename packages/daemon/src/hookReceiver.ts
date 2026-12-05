@@ -315,7 +315,7 @@ const API_ERROR_CARD_COOLDOWN_MS = 5 * 60_000;
  *  command (a build, a long test run), not just the approval round-trip. */
 const OUTPUT_WATCH_TTL_MS = 10 * 60_000;
 
-// Room for early headers to reach a forwarder before its deadline; a hook handled later is late.
+// Room for written headers to reach a forwarder before its deadline; headers out later are late.
 const LATE_REPLY_MARGIN_MS = 100;
 
 /** Upper bound on armed output watches — each remote allow arms exactly one, so hitting this
@@ -2037,13 +2037,12 @@ export class HookReceiver {
     );
   }
 
-  // Early headers lift the forwarder's deadline, so anything done after the claim is still read.
+  // Early headers lift the forwarder's deadline, so the claim holds only if they were out in time.
   private claimReply(res: ServerResponse, respondBy: number | undefined): boolean {
-    const nowMs = Number(process.hrtime.bigint() / 1_000_000n);
-    if (respondBy !== undefined && nowMs >= respondBy - LATE_REPLY_MARGIN_MS) return false;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.flushHeaders();
-    return true;
+    const nowMs = Number(process.hrtime.bigint() / 1_000_000n);
+    return respondBy === undefined || nowMs < respondBy - LATE_REPLY_MARGIN_MS;
   }
 
   private respond(res: ServerResponse, status: number, body: unknown): void {
