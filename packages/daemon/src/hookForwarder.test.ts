@@ -3,10 +3,10 @@
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, ServerResponse, type IncomingMessage, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvelopeDraft } from '@claude-control/shared-protocol';
 import { hookEndpointPath, writeHookEndpoint } from './hookEndpoint.js';
 import { HOOK_FORWARDER_SOURCE, hookForwarderPath, writeHookForwarder } from './hookForwarder.js';
@@ -511,9 +511,22 @@ describe('hook forwarder script', () => {
     });
 
     afterEach(async () => {
+      vi.restoreAllMocks();
       await receiver.close();
       store.close();
     });
+
+    // Stalls the daemon inside its next response-header write, the step that claims a reply.
+    const stallInNextHeaders = () => {
+      const writeHead = Reflect.get(ServerResponse.prototype, 'writeHead') as () => ServerResponse;
+      vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementationOnce(function (
+        this: ServerResponse,
+        ...args: unknown[]
+      ) {
+        stall(1500);
+        return Reflect.apply(writeHead, this, args) as ServerResponse;
+      });
+    };
 
     const steered = {
       Stop: { decision: 'block', reason: STEERING },
@@ -547,7 +560,31 @@ describe('hook forwarder script', () => {
         expect([first.stdout, next.stdout].filter((out) => out.includes(STEERING))).toHaveLength(1);
         expect(queued.size).toBe(0);
       }, 30_000);
+
+      it(`${event}: steering claimed while the daemon stalls writing the claim reaches the session exactly once`, async () => {
+        const payload = `{"hook_event_name":"${event}","session_id":"s-1"}`;
+        queued.set('s-1', STEERING);
+        stallInNextHeaders();
+        const first = await runTimed(scriptPath, payload);
+        const next = await runForwarder(scriptPath, payload);
+        expect(first.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+        expect([first.stdout, next.stdout].filter((out) => out.includes(STEERING))).toHaveLength(1);
+        expect(queued.size).toBe(0);
+      }, 30_000);
     }
+
+    it('a permission claimed while the daemon stalls writing the claim pushes no phone card', async () => {
+      stallInNextHeaders();
+      const payload = {
+        hook_event_name: 'PermissionRequest',
+        session_id: 's-1',
+        tool_name: 'Bash',
+      };
+      const late = await runTimed(scriptPath, JSON.stringify(payload));
+      expect(late).toMatchObject({ code: 0, stdout: '' });
+      expect(late.elapsedMs).toBeLessThan(FREEZE_BOUND_MS);
+      expect(emitted.map((e) => e.type)).not.toContain('permission.request');
+    }, 30_000);
 
     it('a daemon error after it claimed the reply still ends the hook', async () => {
       throwOnEmit = 'permission.request';
