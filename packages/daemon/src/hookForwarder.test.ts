@@ -663,6 +663,21 @@ describe('hook forwarder script', () => {
       expect(await post(400)).toContain(STEERING);
     });
 
+    it('a late permission whose claim headers went out is still answered, with no phone card', async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-claude-control-secret': 'shh',
+          'x-cctl-respond-by': String(monotonicMs() + 50),
+        },
+        body: '{"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}',
+        signal: AbortSignal.timeout(FREEZE_BOUND_MS),
+      });
+      expect(await response.text()).toBe('{}');
+      expect(emitted.map((e) => e.type)).not.toContain('permission.request');
+    });
+
     const prompts = {
       'permission.request': { tool_name: 'Bash' },
       'question.request': {
