@@ -82,9 +82,11 @@ Otherwise the wizard explains (and does not itself write anything yet):
 Hooks will be installed into <settings.json path> when the daemon starts (step 8).
 ```
 
-This is deliberate, not a bug: the hook command line carries the daemon's loopback
-port, which is only known once the daemon actually binds it. Writing a
-soon-to-be-stale entry here would just create work for step 8 to redo.
+This is deliberate, not a bug: the hook carries a secret the daemon creates on its
+first start, so the hook cannot be written before then.
+
+Each hook runs node directly, with no shell, so it works on Windows with or without
+Git Bash. That form needs Claude Code 2.1.139 or later.
 
 ### [5/8] Prompts to idle sessions
 

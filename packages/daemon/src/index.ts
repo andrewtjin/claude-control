@@ -266,6 +266,7 @@ export {
   uninstallHooks,
   isBindGuardInSettingsText,
   buildDaemonHookSpecs,
+  type HookCommand,
   type HookCommandSpec,
   type InstallHooksOptions,
   type InstallBindGuardOptions,

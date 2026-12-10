@@ -37,8 +37,8 @@ import {
   ControlPlaneClient,
   ExhaustionLog,
   Store,
+  DEFAULT_SECRET_HEADER,
   aggregateTokenStats,
-  buildDaemonHookSpecs,
   episodesOf,
   exhaustionLogPath,
   globalSlotAccountIds,
@@ -1191,16 +1191,6 @@ function resolveRelayUrl(relayFlag?: string): string {
     .values.relayUrl;
 }
 
-/** The marker header every daemon-installed hook command carries: the secret-header NAME
- *  (see `buildDaemonHookSpecs` — the name is unique to us and independent of the rotatable
- *  secret value). Recovered from a throwaway spec rather than hardcoded so this reader can't
- *  silently drift from the daemon's literal — its presence in settings.json is how
- *  setup/status tell that hooks are wired, without re-deriving the live secret. */
-function managedHookMarker(): string {
-  const probe = buildDaemonHookSpecs({ secret: 'probe', forwarderPath: 'probe' })[0]?.command ?? '';
-  return /x-[\w-]*-secret/i.exec(probe)?.[0] ?? 'x-claude-control-secret';
-}
-
 /** Whether our managed hooks are present in a profile's settings.json. A missing/unreadable
  *  file simply means "not installed", never an error. */
 async function hooksInstalledAt(settingsPath: string): Promise<boolean> {
@@ -1210,7 +1200,7 @@ async function hooksInstalledAt(settingsPath: string): Promise<boolean> {
   } catch {
     return false;
   }
-  return raw.includes(managedHookMarker());
+  return raw.includes(DEFAULT_SECRET_HEADER);
 }
 
 /** One pairing attempt against `relayUrl`, bounded by the wizard's own deadline (connect()
