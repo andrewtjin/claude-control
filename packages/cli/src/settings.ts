@@ -717,10 +717,9 @@ export function resolveDaemonConfig(
   // by handing the prompt back, so an operator may want that cut short sooner than they want a
   // permission prompt returned to the terminal. Falls back to the permission hold.
   const questionHoldMs = envNumber(layered, 'CCTL_QUESTION_HOLD_MS');
-  // Default ON: a remote operator can't see the terminal, so every shell command's output is
-  // pushed as a card in every permission mode; `off` silences chatty sessions.
+  // Default OFF: its PostToolUse hook would spawn node after every tool call in every session.
   const commandOutputEnv = envBool(layered, 'CCTL_COMMAND_OUTPUT');
-  const commandOutputCards = commandOutputEnv ?? true;
+  const commandOutputCards = commandOutputEnv ?? false;
   // Default OFF: cards ship a phone-sized excerpt; full output arrives as a file attachment.
   const fullToolOutput = envFlag(layered, 'CCTL_TOOL_OUTPUT_FULL');
   // Default ON: each poll verifies the vault token's OWNER against the OAuth profile
@@ -896,7 +895,7 @@ export function resolveDaemonConfig(
       name: 'command output cards',
       value: commandOutputCards ? 'on' : 'off',
       source: sourceOf('CCTL_COMMAND_OUTPUT', commandOutputEnv !== undefined),
-      detail: "CCTL_COMMAND_OUTPUT (every shell command's output as a phone card; off silences)",
+      detail: "CCTL_COMMAND_OUTPUT (every shell command's output as a phone card)",
     },
     {
       name: 'identity check',

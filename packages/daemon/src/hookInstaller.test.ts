@@ -299,7 +299,7 @@ describe('installHooks', () => {
     ]);
   });
 
-  it('installs all six default daemon hook events, including StopFailure', async () => {
+  it('installs the four default daemon hook events, including StopFailure', async () => {
     const specs = buildDaemonHookSpecs({
       secret: 's3cr3t',
       forwarderPath: 'C:\\data\\hook-forward.cjs',
@@ -307,9 +307,7 @@ describe('installHooks', () => {
     await installHooks({ settingsPath, hooks: specs });
     const settings = (await readJson(settingsPath)) as { hooks: Record<string, unknown> };
     expect(Object.keys(settings.hooks).sort()).toEqual([
-      'Notification',
       'PermissionRequest',
-      'PostToolUse',
       'Stop',
       'StopFailure',
       'UserPromptSubmit',
@@ -329,13 +327,7 @@ describe('installHooks', () => {
     const settings = (await readJson(settingsPath)) as {
       hooks: Record<string, { hooks: { command: string }[] }[]>;
     };
-    for (const event of [
-      'PermissionRequest',
-      'Stop',
-      'Notification',
-      'PostToolUse',
-      'UserPromptSubmit',
-    ]) {
+    for (const event of ['PermissionRequest', 'Stop', 'StopFailure', 'UserPromptSubmit']) {
       const commands = settings.hooks[event]?.[0]?.hooks.map(runs) ?? [];
       expect(commands).toHaveLength(1);
       expect(commands[0]).toContain('new-secret');

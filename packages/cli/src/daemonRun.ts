@@ -622,7 +622,12 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
       await writeHookForwarder(forwarderPath);
       await installHooks({
         settingsPath,
-        hooks: buildDaemonHookSpecs({ secret: hookSecret, forwarderPath }),
+        hooks: buildDaemonHookSpecs({
+          secret: hookSecret,
+          forwarderPath,
+          commandOutputCards: config.values.commandOutputCards,
+          waitingCards: config.values.waitingCards,
+        }),
         ownedCommandMarker: DEFAULT_SECRET_HEADER,
         // Every profile dir, read without the rules so a registry that fails to load still gets the
         // forwarder; only those sharing main's inode are touched.

@@ -217,8 +217,7 @@ export async function installHooks(options: InstallHooksOptions): Promise<void> 
   const hooksSection: JsonObject = isRecord(settings.hooks) ? settings.hooks : {};
   settings.hooks = hooksSection;
 
-  // Prune BEFORE merging so a stale generation of our own command (old port) is replaced,
-  // not joined, by the current one. Only events we're installing into are touched.
+  // Prune first: an old generation of ours is replaced, not joined, and leaves events we dropped.
   if (options.ownedCommandMarker !== undefined) {
     pruneStaleOwnedEntries(hooksSection, options.hooks, options.ownedCommandMarker);
   }
@@ -619,11 +618,7 @@ function mergeOneHook(hooksSection: JsonObject, spec: HookCommandSpec): void {
   hooksSection[spec.event] = groups;
 }
 
-/** Remove stale generations of OUR OWN entries (marker present, command not current) from the
- *  events we're about to install into. Foreign entries — no marker — are never touched, and
- *  neither are events outside `specs`. A group this pruning empties is dropped (it existed
- *  only to hold our stale entry); a group that was ALREADY empty is someone else's state and
- *  is preserved as-is. */
+// A group or dropped event this empties held only our entry; one that was already empty is kept.
 function pruneStaleOwnedEntries(
   hooksSection: JsonObject,
   specs: HookCommandSpec[],
@@ -638,15 +633,20 @@ function pruneStaleOwnedEntries(
     currentByEvent.set(spec.event, set);
   }
 
-  for (const [event, currentKeys] of currentByEvent) {
-    const groups = hooksSection[event];
+  for (const [event, groups] of Object.entries(hooksSection)) {
     if (!Array.isArray(groups)) continue; // malformed per-event value; mergeOneHook self-heals it
-    hooksSection[event] = groups.filter((group) => {
+    const currentKeys = currentByEvent.get(event) ?? new Set<string>();
+    const kept = groups.filter((group) => {
       if (!isHookGroup(group)) return true; // not recognizably a group — not ours to judge
       const countBefore = group.hooks.length;
       group.hooks = group.hooks.filter((entry) => !isStaleOwnedEntry(entry, marker, currentKeys));
       return group.hooks.length > 0 || group.hooks.length === countBefore;
     });
+    if (kept.length === 0 && groups.length > 0 && !currentByEvent.has(event)) {
+      delete hooksSection[event];
+    } else {
+      hooksSection[event] = kept;
+    }
   }
 }
 
@@ -785,6 +785,9 @@ export interface BuildDaemonHookSpecsOptions {
   eventNames?: typeof DEFAULT_HOOK_EVENT_NAMES;
   /** Header name the receiver expects the secret on; must match `HookReceiverOptions.secretHeader`. */
   secretHeader?: string;
+  // Each spawns node on every firing, so it is installed only while its cards are on.
+  commandOutputCards?: boolean;
+  waitingCards?: boolean;
 }
 
 /**
@@ -811,8 +814,8 @@ export function buildDaemonHookSpecs(options: BuildDaemonHookSpecsOptions): Hook
   return [
     { event: eventNames.permissionRequest, ...hook },
     { event: eventNames.stop, ...hook },
-    { event: eventNames.notification, ...hook },
-    { event: eventNames.postToolUse, ...hook },
+    ...(options.waitingCards === true ? [{ event: eventNames.notification, ...hook }] : []),
+    ...(options.commandOutputCards === true ? [{ event: eventNames.postToolUse, ...hook }] : []),
     { event: eventNames.userPromptSubmit, ...hook },
     // Fires instead of Stop when a turn dies of an API error; response ignored by the CLI
     // (detection-only), so the forwarder's fire-and-forget-or-await split doesn't matter here.
