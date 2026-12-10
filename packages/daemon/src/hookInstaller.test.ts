@@ -10,6 +10,7 @@ import {
   removeBindGuard,
   uninstallHooks,
   buildDaemonHookSpecs,
+  isBindGuardInSettingsText,
   type HookCommandSpec,
 } from './hookInstaller.js';
 import { BIND_GUARD_MARKER, bindGuardPath, buildBindGuardCommand } from './bindGuard.js';
@@ -1083,5 +1084,112 @@ describe('ensureBindGuard propagation into group profiles', () => {
       expect(hasGuard(await readFile(profileSettings, 'utf8'))).toBe(false);
       expect((await readdir(backupDir)).sort()).toEqual(planted);
     });
+  });
+});
+
+// Without Git Bash, Claude Code runs a shell-form hook in PowerShell, which cannot parse quoted paths.
+describe('exec form: our hooks run node with no shell', () => {
+  let dir: string;
+  let settingsPath: string;
+  let guardPath: string;
+  const UPS = DEFAULT_HOOK_EVENT_NAMES.userPromptSubmit;
+  const nodePath = 'C:\\Program Files\\nodejs\\node.exe';
+  const forwarderPath = 'C:\\data dir\\hook-forward.cjs';
+  const snapshotPath = '/data/folder-bindings.json';
+  const forwarder = {
+    type: 'command',
+    command: nodePath,
+    args: [forwarderPath, '--secret-header', `${DEFAULT_SECRET_HEADER}: s3cr3t`],
+  };
+  const specs = () => buildDaemonHookSpecs({ secret: 's3cr3t', forwarderPath, nodePath });
+  const entries = async (event: string): Promise<unknown[]> => {
+    const settings = (await readJson(settingsPath)) as {
+      hooks: Record<string, { hooks: unknown[] }[] | undefined>;
+    };
+    return (settings.hooks[event] ?? []).flatMap((g) => g.hooks);
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'hook-exec-form-'));
+    settingsPath = join(dir, 'settings.json');
+    guardPath = bindGuardPath(dir);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('installs the forwarder as node plus separate arguments', async () => {
+    await installHooks({ settingsPath, hooks: specs() });
+    for (const event of ['PermissionRequest', 'Stop', 'Notification', 'PostToolUse', UPS]) {
+      expect(await entries(event)).toEqual([forwarder]);
+    }
+  });
+
+  it('installs the guard as node with the guard script as its only argument', async () => {
+    await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true, nodePath });
+    expect(await entries(UPS)).toEqual([{ type: 'command', command: nodePath, args: [guardPath] }]);
+  });
+
+  it('upgrade: replaces the shell-form forwarder and guard an older cctl wrote', async () => {
+    const oldForwarder = `"${nodePath}" "${forwarderPath}" --secret-header "${DEFAULT_SECRET_HEADER}: s3cr3t"`;
+    const oldGuard = `"${nodePath}" "${guardPath}"`;
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          [UPS]: [
+            {
+              hooks: [
+                { type: 'command', command: oldForwarder },
+                { type: 'command', command: oldGuard },
+              ],
+            },
+          ],
+          Stop: [{ hooks: [{ type: 'command', command: oldForwarder }] }],
+        },
+      }),
+    );
+    await installHooks({ settingsPath, hooks: specs(), ownedCommandMarker: DEFAULT_SECRET_HEADER });
+    await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true, nodePath });
+    const ups = await entries(UPS);
+    expect(ups).toHaveLength(2);
+    expect(ups).toContainEqual(forwarder);
+    expect(ups).toContainEqual({ type: 'command', command: nodePath, args: [guardPath] });
+    expect(await entries('Stop')).toEqual([forwarder]);
+  });
+
+  it('never takes a foreign hook that runs the same node binary for ours', async () => {
+    const foreign = { type: 'command', command: nodePath, args: ['C:\\tools\\notify.js'] };
+    const lookAlike = {
+      type: 'command',
+      command: nodePath,
+      args: ['C:\\tools\\bind-guard.cjs.rc'],
+    };
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          [UPS]: [{ hooks: [foreign, lookAlike] }],
+          Stop: [{ hooks: [foreign] }],
+        },
+      }),
+    );
+    await installHooks({ settingsPath, hooks: specs(), ownedCommandMarker: DEFAULT_SECRET_HEADER });
+    await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true, nodePath });
+    expect(await entries(UPS)).toHaveLength(4);
+    expect(await entries('Stop')).toEqual([foreign, forwarder]);
+
+    await uninstallHooks({ settingsPath });
+    expect(await entries(UPS)).toEqual([foreign, lookAlike]);
+    expect(await entries('Stop')).toEqual([foreign]);
+  });
+
+  it('doctor sees the exec-form guard, and not a look-alike argument', () => {
+    const settingsWith = (args: string[]) =>
+      JSON.stringify({
+        hooks: { [UPS]: [{ hooks: [{ type: 'command', command: nodePath, args }] }] },
+      });
+    expect(isBindGuardInSettingsText(settingsWith([guardPath]))).toBe(true);
+    expect(isBindGuardInSettingsText(settingsWith(['C:\\tools\\bind-guard.cjs.rc']))).toBe(false);
   });
 });
