@@ -113,7 +113,7 @@ describe('resolveDaemonConfig', () => {
       probeTimeoutMs: undefined,
       waitingCards: false,
       permissionHoldMs: undefined,
-      commandOutputCards: true,
+      commandOutputCards: false,
       fullToolOutput: false,
       identityCheck: true,
       autoContinue: true,
@@ -134,7 +134,7 @@ describe('resolveDaemonConfig', () => {
     expect(row(rows, 'probe timeout').value).toBe('2m');
     expect(row(rows, 'waiting cards').value).toBe('off');
     expect(row(rows, 'permission hold').value).toBe('570s');
-    expect(row(rows, 'command output cards').value).toBe('on');
+    expect(row(rows, 'command output cards').value).toBe('off');
     expect(row(rows, 'identity check').value).toBe('on');
     expect(row(rows, 'full tool output').value).toBe('off');
     expect(row(rows, 'relay url').value).toBe(DEFAULT_RELAY_URL);
@@ -231,15 +231,15 @@ describe('resolveDaemonConfig', () => {
     expect(row(rows, 'waiting cards')).toMatchObject({ value: 'on', source: 'env' });
   });
 
-  it('silences command output cards via CCTL_COMMAND_OUTPUT=off (a default-on knob)', () => {
-    const { values, rows } = resolveDaemonConfig({ CCTL_COMMAND_OUTPUT: 'off' });
-    expect(values.commandOutputCards).toBe(false);
-    expect(row(rows, 'command output cards')).toMatchObject({ value: 'off', source: 'env' });
-    // A typo'd value falls back to the on default — and the view says default, not env.
+  it('enables command output cards via CCTL_COMMAND_OUTPUT=on (a default-off knob)', () => {
+    const { values, rows } = resolveDaemonConfig({ CCTL_COMMAND_OUTPUT: 'on' });
+    expect(values.commandOutputCards).toBe(true);
+    expect(row(rows, 'command output cards')).toMatchObject({ value: 'on', source: 'env' });
+    // A typo'd value falls back to the off default — and the view says default, not env.
     const typo = resolveDaemonConfig({ CCTL_COMMAND_OUTPUT: 'nope' });
-    expect(typo.values.commandOutputCards).toBe(true);
+    expect(typo.values.commandOutputCards).toBe(false);
     expect(row(typo.rows, 'command output cards')).toMatchObject({
-      value: 'on',
+      value: 'off',
       source: 'default',
     });
   });

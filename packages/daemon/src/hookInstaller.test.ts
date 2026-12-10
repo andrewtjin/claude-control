@@ -269,7 +269,7 @@ describe('installHooks', () => {
       expect(commandsFor(settings, 'Stop')).toEqual([ourCommand(2222)]);
     });
 
-    it('leaves events outside the current specs untouched even if they carry the marker', async () => {
+    it('removes our entry from an event the current specs no longer install', async () => {
       await writeFile(
         settingsPath,
         JSON.stringify(
@@ -281,8 +281,8 @@ describe('installHooks', () => {
         ),
       );
       await install(2222); // installs PermissionRequest + Stop only
-      const settings = await readJson(settingsPath);
-      expect(commandsFor(settings, 'Notification')).toEqual([ourCommand(1111)]);
+      const settings = (await readJson(settingsPath)) as { hooks: Record<string, unknown> };
+      expect(settings.hooks).not.toHaveProperty('Notification');
     });
   });
 
@@ -454,11 +454,8 @@ describe('buildDaemonHookSpecs', () => {
 
   it('builds one spec per default hook event, running the forwarder with the secret header', () => {
     const specs = buildDaemonHookSpecs(base);
-    expect(specs).toHaveLength(6);
     expect(specs.map((s) => s.event).sort()).toEqual([
-      'Notification',
       'PermissionRequest',
-      'PostToolUse',
       'Stop',
       'StopFailure',
       'UserPromptSubmit',
@@ -499,7 +496,7 @@ describe('buildDaemonHookSpecs', () => {
   });
 
   it('the PostToolUse spec carries no matcher — the receiver filters, not the hook', () => {
-    const specs = buildDaemonHookSpecs(base);
+    const specs = buildDaemonHookSpecs({ ...base, commandOutputCards: true });
     const postToolUse = specs.find((s) => s.event === 'PostToolUse');
     expect(postToolUse).toBeDefined();
     expect(postToolUse?.matcher).toBeUndefined();
@@ -515,6 +512,8 @@ describe('buildDaemonHookSpecs', () => {
   it('honors custom event names', () => {
     const specs = buildDaemonHookSpecs({
       ...base,
+      commandOutputCards: true,
+      waitingCards: true,
       eventNames: {
         permissionRequest: 'CustomPerm',
         stop: 'CustomStop',
@@ -1129,7 +1128,7 @@ describe('exec form: our hooks run node with no shell', () => {
 
   it('installs the forwarder as node plus separate arguments', async () => {
     await installHooks({ settingsPath, hooks: specs() });
-    for (const event of ['PermissionRequest', 'Stop', 'Notification', 'PostToolUse', UPS]) {
+    for (const event of ['PermissionRequest', 'Stop', 'StopFailure', UPS]) {
       expect(await entries(event)).toEqual([forwarder]);
     }
   });
@@ -1200,5 +1199,73 @@ describe('exec form: our hooks run node with no shell', () => {
       });
     expect(isBindGuardInSettingsText(settingsWith([guardPath]))).toBe(true);
     expect(isBindGuardInSettingsText(settingsWith(['C:\\tools\\bind-guard.cjs.rc']))).toBe(false);
+  });
+});
+
+// Both hooks spawn node on every firing, and send nothing unless their cards are on.
+describe('PostToolUse and Notification install only when their cards are on', () => {
+  let dir: string;
+  let settingsPath: string;
+  const forwarderPath = 'C:\\data dir\\hook-forward.cjs';
+  const base = { secret: 's3cr3t', forwarderPath };
+  const forwarder = {
+    type: 'command',
+    command: process.execPath,
+    args: [forwarderPath, '--secret-header', `${DEFAULT_SECRET_HEADER}: s3cr3t`],
+  };
+  const install = (cards: { commandOutputCards?: boolean; waitingCards?: boolean }) =>
+    installHooks({
+      settingsPath,
+      hooks: buildDaemonHookSpecs({ ...base, ...cards }),
+      ownedCommandMarker: DEFAULT_SECRET_HEADER,
+    });
+  const hooks = async (): Promise<Record<string, { hooks: unknown[] }[]>> =>
+    ((await readJson(settingsPath)) as { hooks: Record<string, { hooks: unknown[] }[]> }).hooks;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'hook-optional-'));
+    settingsPath = join(dir, 'settings.json');
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('installs neither by default', async () => {
+    await install({});
+    const installed = await hooks();
+    expect(installed).not.toHaveProperty('PostToolUse');
+    expect(installed).not.toHaveProperty('Notification');
+  });
+
+  it('installs PostToolUse when command output cards are on, and Notification when waiting cards are on', async () => {
+    await install({ commandOutputCards: true });
+    let installed = await hooks();
+    expect(installed.PostToolUse?.flatMap((g) => g.hooks)).toEqual([forwarder]);
+    expect(installed).not.toHaveProperty('Notification');
+
+    await install({ waitingCards: true });
+    installed = await hooks();
+    expect(installed).not.toHaveProperty('PostToolUse');
+    expect(installed.Notification?.flatMap((g) => g.hooks)).toEqual([forwarder]);
+  });
+
+  it('upgrade: removes both entries an older cctl wrote and keeps a foreign hook beside them', async () => {
+    const oldForwarder = `"${process.execPath}" "${forwarderPath}" --secret-header "${DEFAULT_SECRET_HEADER}: s3cr3t"`;
+    const foreign = { type: 'command', command: 'notify-send done' };
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          PostToolUse: [{ hooks: [{ type: 'command', command: oldForwarder }, foreign] }],
+          Notification: [{ hooks: [forwarder] }],
+          Stop: [{ hooks: [{ type: 'command', command: oldForwarder }] }],
+        },
+      }),
+    );
+    await install({});
+    const installed = await hooks();
+    expect(installed.PostToolUse?.flatMap((g) => g.hooks)).toEqual([foreign]);
+    expect(installed).not.toHaveProperty('Notification');
+    expect(installed.Stop?.flatMap((g) => g.hooks)).toEqual([forwarder]);
   });
 });
