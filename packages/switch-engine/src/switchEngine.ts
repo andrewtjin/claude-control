@@ -1127,9 +1127,6 @@ function organizationRefusal(
  * The rule is "this login has to be provably, or at least consistently, the same account", and
  * it is deliberately not just a uuid comparison:
  *
- *   - Both sides name a uuid: the uuid alone decides. Past that proof a changed address or
- *     organization is a legitimately changed FACT (a rename, a moved org) that the re-login is
- *     meant to apply, so refusing on it would freeze the account's own metadata.
  *   - Only a partial identity was reported (no uuid — an exchange answers with whatever the
  *     provider felt like returning): it may not contradict any anchor the row already holds.
  *     Without this, another person's grant that happens to report no uuid passes unexamined.
@@ -1197,15 +1194,22 @@ function reloginIdentityRefusal(
  * import planner calls this as well, so its dry run skips exactly what this refuses.
  */
 export function importIdentityRefusal(
-  existing: Pick<StoredAccount, IdentityAnchor>,
+  existing: Pick<StoredAccount, IdentityAnchor | 'id'>,
   brought: OauthAccount | undefined,
+  rows: readonly Pick<StoredAccount, IdentityAnchor | 'id' | 'label'>[],
 ): string | undefined {
   if (brought === undefined) return "the file's tokens do not say which login they belong to";
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(brought[key]);
   if (existing.accountUuid !== undefined) {
     const match = compareLogins(existing, brought);
     if (match === 'unknown') return "the file's tokens do not name the login they belong to";
-    if (match !== 'different') return undefined;
+    if (match === 'same') return undefined;
+    if (match === 'likely') {
+      const sibling = loginsMatching(rows, brought).find((r) => r.id !== existing.id);
+      return sibling === undefined
+        ? undefined
+        : `the file's tokens may be those of "${sibling.label}", another login of this account, since an organization is unrecorded`;
+    }
     const uuid = claimed('accountUuid');
     return isOtherLogin(existing, { accountUuid: uuid })
       ? `the file's tokens belong to another login (${String(uuid)})`
@@ -1556,7 +1560,11 @@ export class SwitchEngine {
       const untrusted = await this.settleForAccountsLocked([accountId]);
       const existing = await this.vault.getAccount(accountId);
       if (!existing) throw new UnknownAccountError(accountId);
-      const refusal = importIdentityRefusal(existing, bundle.oauthAccount);
+      const refusal = importIdentityRefusal(
+        existing,
+        bundle.oauthAccount,
+        await this.vault.listAllAccounts(),
+      );
       if (refusal !== undefined) {
         throw new RefreshError(
           `the tokens were not replaced: ${refusal}`,

@@ -16,7 +16,11 @@ export function compareLogins(a: LoginRef | undefined, b: LoginRef | undefined):
   const accountA = id(a?.accountUuid);
   const accountB = id(b?.accountUuid);
   if (accountA === undefined || accountB === undefined) return 'unknown';
-  return accountA === accountB ? 'same' : 'different';
+  if (accountA !== accountB) return 'different';
+  const orgA = id(a?.organizationUuid);
+  const orgB = id(b?.organizationUuid);
+  if (orgA === undefined || orgB === undefined) return 'likely';
+  return orgA === orgB ? 'same' : 'different';
 }
 
 export function isOtherLogin(a: LoginRef | undefined, b: LoginRef | undefined): boolean {
@@ -39,9 +43,14 @@ export function findLogin<T extends LoginRef>(
   rows: readonly T[],
   ref: LoginRef | undefined,
 ): T | undefined {
-  return rows.find((row) => compareLogins(row, ref) === 'same');
+  const exact = rows.find((row) => compareLogins(row, ref) === 'same');
+  if (exact !== undefined) return exact;
+  const likely = rows.filter((row) => compareLogins(row, ref) === 'likely');
+  const organizations = new Set(likely.map((row) => id(row.organizationUuid)));
+  return organizations.size > 1 ? undefined : likely[0];
 }
 
+// A row recording no organization beside two that do cannot be told to duplicate either.
 export function duplicateLogins<T extends LoginRef>(rows: readonly T[]): T[][] {
   const byAccount = new Map<string, T[]>();
   for (const row of rows) {
@@ -49,9 +58,31 @@ export function duplicateLogins<T extends LoginRef>(rows: readonly T[]): T[][] {
     if (account === undefined) continue;
     byAccount.set(account, [...(byAccount.get(account) ?? []), row]);
   }
-  return [...byAccount.values()].filter((group) => group.length > 1);
+  const groups: T[][] = [];
+  for (const sameAccount of byAccount.values()) {
+    const organizations = new Set(
+      sameAccount.map((row) => id(row.organizationUuid)).filter((o) => o !== undefined),
+    );
+    if (organizations.size <= 1) {
+      groups.push(sameAccount);
+      continue;
+    }
+    for (const organization of organizations) {
+      groups.push(sameAccount.filter((row) => id(row.organizationUuid) === organization));
+    }
+  }
+  return groups.filter((group) => group.length > 1);
 }
 
-export function holdsAccountInTwoOrganizations(_rows: readonly LoginRef[]): boolean {
-  return false;
+export function holdsAccountInTwoOrganizations(rows: readonly LoginRef[]): boolean {
+  const organizationsOf = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const account = id(row.accountUuid);
+    const organization = id(row.organizationUuid);
+    if (account === undefined || organization === undefined) continue;
+    const seen = organizationsOf.get(account) ?? new Set<string>();
+    seen.add(organization);
+    organizationsOf.set(account, seen);
+  }
+  return [...organizationsOf.values()].some((seen) => seen.size > 1);
 }

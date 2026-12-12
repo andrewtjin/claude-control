@@ -51,7 +51,13 @@ import {
   type RulesPicture,
 } from './folderRules.js';
 import { sanitizeTerminalText } from './terminalSafe.js';
-import { duplicateLogins, isOtherLogin, mayBeSameLogin } from './login.js';
+import {
+  duplicateLogins,
+  findLogin,
+  isOtherLogin,
+  loginsMatching,
+  mayBeSameLogin,
+} from './login.js';
 import {
   buildFolderBindingSnapshot,
   readFolderBindingSnapshot,
@@ -162,6 +168,21 @@ function assertLabelFree(rows: StoredAccount[], label: string, exceptId: string 
       { code: 'label_taken' },
     );
   }
+}
+
+// A login naming an organization its row lacks may be another; a relogin of the row tells.
+function storedLoginOf(
+  rows: readonly StoredAccount[],
+  login: { accountUuid?: string | undefined; organizationUuid?: string | undefined },
+): { row: StoredAccount; clause: string } | undefined {
+  const matching = loginsMatching(rows, login);
+  const row = findLogin(matching, login) ?? matching[0];
+  if (row === undefined) return undefined;
+  const unrecorded = login.organizationUuid !== undefined && row.organizationUuid === undefined;
+  return {
+    row,
+    clause: unrecorded ? '; that row records no organization, and a relogin of it records it' : '',
+  };
 }
 
 /** Refuse an origin (see {@link FolderRule.origin}) that is not a rule id, or that some rule here
@@ -1103,25 +1124,7 @@ function setIfPresent(account: StoredAccount, key: IdentityKey, value: unknown):
   return true;
 }
 
-/** Whether a bundle's `oauthAccount` block may update this registry row at all.
- *
- *  Identity is validated ONCE, here, and on `accountUuid` alone, because that is the only field
- *  the guards downstream key on. A block whose uuid contradicts the stored one is not this
- *  account's, so NOTHING it carries may be believed: absorbing it would re-key the very row
- *  those guards compare a bundle AGAINST, and the contaminated bundle would then agree with its
- *  own row — turning a detectable mis-attribution into a permanently invisible one. Deciding
- *  this per field instead would also refuse a legitimately changed `emailAddress`, which is
- *  display metadata, not an identity gate; past this check the block is provably this account's
- *  and a renamed address should render, not be held back as if it were an intrusion.
- *
- *  An unproven block — either side missing a uuid — passes: live blocks legitimately arrive
- *  partial, and the writers that could hand over someone else's block are guarded where the
- *  handover happens (`adoptRotationIfNeeded`'s identity precedence, the relogin verb's fatal
- *  mismatch), not here.
- *
- *  The conflict is logged, not thrown: bundle writes carry rotated single-use tokens that must
- *  land no matter what, and turning a recoverable attribution problem into a failed refresh
- *  would lose one. */
+// Logged, never thrown: the guards compare bundles against this row, and a rotated token must land.
 function identityMatches(account: StoredAccount, acct: OauthAccount, log: Logger): boolean {
   if (!isOtherLogin(account, acct)) return true;
   log.warn(
@@ -2276,11 +2279,12 @@ export class Vault {
       accountUuid: asString(block?.accountUuid) ?? opts.identity?.accountUuid,
       organizationUuid: asString(block?.organizationUuid) ?? opts.identity?.organizationUuid,
     };
-    const stored = allRows.find((a) => mayBeSameLogin(a, login));
+    const stored = storedLoginOf(allRows, login);
     if (stored) {
+      const { row, clause } = stored;
       throw new VaultError(
-        `this login is account ${stored.id} ("${stored.label}"), which is already stored; run ` +
-          `\`cctl accounts relogin ${shellQuoteArg(stored.label, this.platform)}\` to refresh it ` +
+        `this login is account ${row.id} ("${row.label}"), which is already stored${clause}; run ` +
+          `\`cctl accounts relogin ${shellQuoteArg(row.label, this.platform)}\` to refresh it ` +
           'instead of adding a duplicate',
         { code: 'login_stored' },
       );
@@ -2340,10 +2344,10 @@ export class Vault {
     const allRows = allRowsOf(st);
     assertLabelFree(allRows, next, undefined);
     const id = this.newAccountId(allRows, opts.id);
-    const stored = allRows.find((a) => mayBeSameLogin(a, identity));
+    const stored = storedLoginOf(allRows, identity);
     if (stored) {
       throw new VaultError(
-        `this login is account ${stored.id} ("${stored.label}"), which is already stored`,
+        `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored${stored.clause}`,
       );
     }
     const now = this.clock();

@@ -21,7 +21,7 @@ describe('login comparison by account id', () => {
 
   it('tells two accounts apart and one account from itself', () => {
     expect(compareLogins({ accountUuid: 'acct-1' }, { accountUuid: 'acct-2' })).toBe('different');
-    expect(compareLogins({ accountUuid: 'acct-1' }, { accountUuid: 'acct-1' })).toBe('same');
+    expect(compareLogins({ accountUuid: 'acct-1' }, { accountUuid: 'acct-1' })).toBe('likely');
     expect(isOtherLogin({ accountUuid: 'acct-1' }, { accountUuid: 'acct-2' })).toBe(true);
     expect(mayBeSameLogin({ accountUuid: 'acct-1' }, { accountUuid: 'acct-1' })).toBe(true);
   });

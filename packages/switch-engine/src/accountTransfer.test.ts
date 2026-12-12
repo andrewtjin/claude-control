@@ -538,13 +538,12 @@ describe('importBundle: the file has to prove the login', () => {
   });
 
   it('never lets a block naming the login erase or rewrite the other anchors stored here', async () => {
-    // The guard checks the login; the email and organization next to it are only the file's word,
-    // whatever form it takes: not text at all, or other text.
+    // The guard checks the login; an email, or an organization that is not text, is the file's word.
     const blocks: Record<string, unknown>[] = [
       { emailAddress: null, organizationUuid: null },
       { emailAddress: false, organizationUuid: 0 },
       { emailAddress: 42, organizationUuid: { id: 'org-y' } },
-      { emailAddress: 'y@evil.example', organizationUuid: 'org-y' },
+      { emailAddress: 'y@evil.example' },
     ];
     for (const [i, extra] of blocks.entries()) {
       const h = await harness();
@@ -572,6 +571,19 @@ describe('importBundle: the file has to prove the login', () => {
       expect(await h.live.readOauthAccount()).toMatchObject(anchors);
       expect(await h.vault.getAccount(id)).toMatchObject(anchors);
     }
+  });
+
+  it("refuses tokens naming the account's login in another organization, replacing nothing", async () => {
+    const h = await harness();
+    const id = await stored(h);
+    const before = await h.vault.readBundle(id);
+    await expect(
+      h.engine.importBundle(id, {
+        claudeAiOauth: { accessToken: 'Y1', refreshToken: 'r-Y1', expiresAt: NOW + 9 * HOUR },
+        oauthAccount: { accountUuid: 'u-x', organizationUuid: 'org-y' },
+      }),
+    ).rejects.toThrow("this account's login in another organization (org-y)");
+    expect(await h.vault.readBundle(id)).toEqual(before);
   });
 
   it('fills an anchor nothing here holds only from text, never from another kind of value', async () => {

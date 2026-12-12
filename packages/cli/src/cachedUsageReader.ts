@@ -10,15 +10,17 @@
 // owner mismatch this reader returns `undefined` (= "no cache for this account").
 
 import { readFile } from 'node:fs/promises';
-import { isOtherLogin, type Vault } from '@claude-control/switch-engine';
+import { isOtherLogin, loginsMatching, type Vault } from '@claude-control/switch-engine';
 
 export interface CachedUsageReaderOptions {
   /** Peek-only vault reads: who is active, and each account's captured `accountUuid`. */
-  vault: Pick<Vault, 'getActiveId' | 'getAccount'>;
+  vault: Pick<Vault, 'getActiveId' | 'getAccount' | 'listAllAccounts'>;
   /** The live `~/.claude.json` (CLAUDE_CONFIG_DIR-aware — pass `paths.claudeJsonPath`). */
   claudeJsonPath: string;
   /** Injectable for tests; defaults to the real filesystem. */
   readFileFn?: (path: string, encoding: 'utf8') => Promise<string>;
+  // The account the daemon's journal has live in the global slot, and since when.
+  openActivation?: () => { accountId: string; startedAtMs: number } | undefined;
 }
 
 /** Narrow an unknown value to a plain object without throwing. */
@@ -55,9 +57,27 @@ export function createCachedUsageReader(
     // Owner check — but only a PROVABLE mismatch disqualifies: an old cache without an
     // `accountUuid`, or a vault entry that never captured one, cannot be checked, and
     // serving it preserves behavior for legacy setups instead of blinding them.
+    const account = await options.vault.getAccount(accountId);
     if (isRecord(cache) && typeof cache['accountUuid'] === 'string') {
-      const account = await options.vault.getAccount(accountId);
       if (isOtherLogin(account, { accountUuid: cache['accountUuid'] })) return undefined;
+    }
+    // Another login of this account stamps the cache with the same accountUuid; only its age tells.
+    const sameAccount =
+      account?.accountUuid === undefined
+        ? []
+        : loginsMatching(await options.vault.listAllAccounts(), {
+            accountUuid: account.accountUuid,
+          });
+    if (sameAccount.some((row) => row.id !== accountId)) {
+      const live = options.openActivation?.();
+      const fetchedAtMs = isRecord(cache) ? cache['fetchedAtMs'] : undefined;
+      if (
+        live?.accountId !== accountId ||
+        typeof fetchedAtMs !== 'number' ||
+        fetchedAtMs < live.startedAtMs
+      ) {
+        return undefined;
+      }
     }
     return cache;
   };

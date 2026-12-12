@@ -676,15 +676,14 @@ describe('reauthenticate (authorization-code re-login)', () => {
   });
 
   it('still applies the identity fields the exchange DID report', async () => {
-    // The other half of the merge: preserving the stored block must not freeze it. A renamed
-    // address or a moved organization is a legitimately changed fact and has to land.
+    // The other half of the merge: a renamed address or organization is a changed fact and has to land.
     const moved: ExchangeFn = () =>
       Promise.resolve({
         claudeAiOauth: oauth('reauthed-A', NOW + HOUR, 'reauthed-r-A'),
         oauthAccount: {
           accountUuid: 'uuid-A',
           emailAddress: 'new@x.com',
-          organizationUuid: 'org-new',
+          organizationUuid: 'org-old',
           organizationName: 'New Org',
         },
       });
@@ -694,7 +693,7 @@ describe('reauthenticate (authorization-code re-login)', () => {
     const { account } = await h.engine.reauthenticate(existing.id, params);
 
     expect(account.emailAddress).toBe('new@x.com');
-    expect(account.organizationUuid).toBe('org-new');
+    expect(account.organizationUuid).toBe('org-old');
     expect((await h.vault.readBundle(existing.id)).oauthAccount?.organizationName).toBe('New Org');
     // ...while the fields it stayed silent about are still the stored ones.
     expect(account.billingType).toBe('stripe_subscription');
@@ -2065,9 +2064,12 @@ describe('re-login of one account held in two organizations', () => {
   }
 
   it("refuses an import whose tokens are the account's login in another organization", () => {
-    const stored = { accountUuid: 'uuid-me', organizationUuid: 'org-a' };
-    expect(importIdentityRefusal(stored, me('org-b'))).toContain('another organization');
-    expect(importIdentityRefusal(stored, me('org-a'))).toBeUndefined();
+    const stored = { id: 'w', label: 'work', accountUuid: 'uuid-me', organizationUuid: 'org-a' };
+    expect(importIdentityRefusal(stored, me('org-b'), [stored])).toContain('another organization');
+    expect(importIdentityRefusal(stored, me('org-a'), [stored])).toBeUndefined();
+    expect(importIdentityRefusal(stored, me(), [stored])).toBeUndefined();
+    const personal = { ...stored, id: 'p', label: 'personal', organizationUuid: 'org-b' };
+    expect(importIdentityRefusal(stored, me(), [stored, personal])).toContain('"personal"');
   });
 });
 

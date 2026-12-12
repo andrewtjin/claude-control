@@ -3,21 +3,21 @@ import { createCachedUsageReader } from './cachedUsageReader.js';
 
 /** A fake of the two vault reads the reader needs. */
 function fakeVault(activeId: string | null, accountUuid?: string) {
+  const row =
+    activeId === null
+      ? undefined
+      : {
+          id: activeId,
+          label: 'standby',
+          quarantined: false,
+          createdAtMs: 0,
+          updatedAtMs: 0,
+          ...(accountUuid !== undefined ? { accountUuid } : {}),
+        };
   return {
     getActiveId: () => Promise.resolve(activeId),
-    getAccount: (id: string) =>
-      Promise.resolve(
-        id === activeId
-          ? {
-              id,
-              label: 'standby',
-              quarantined: false,
-              createdAtMs: 0,
-              updatedAtMs: 0,
-              ...(accountUuid !== undefined ? { accountUuid } : {}),
-            }
-          : undefined,
-      ),
+    getAccount: (id: string) => Promise.resolve(id === activeId ? row : undefined),
+    listAllAccounts: () => Promise.resolve(row === undefined ? [] : [row]),
   };
 }
 

@@ -1177,6 +1177,32 @@ describe('planImport: one account in two organizations', () => {
     expect(plan.rules[1]).toMatchObject({ include: [], dropped: ['uuid-me'] });
   });
 
+  it('plans no replace a re-login would refuse: tokens naming no organization beside a sibling', async () => {
+    const plan = await planImport(
+      input({
+        payload: payload({
+          accounts: [
+            entry('work', {
+              id: ID1,
+              accountUuid: 'uuid-me',
+              bundle: {
+                claudeAiOauth: { accessToken: 'a', refreshToken: 'r', expiresAt: 9 },
+                oauthAccount: { accountUuid: 'uuid-me' },
+              },
+            }),
+          ],
+        }),
+        accounts: [
+          local(ID1, 'work', { accountUuid: 'uuid-me', organizationUuid: 'org-a' }),
+          local(ID2, 'personal', { accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+        ],
+        replace: true,
+      }),
+    );
+    expect(plan.accounts).toMatchObject([{ kind: 'skip', existing: { id: ID1 } }]);
+    expect((plan.accounts[0] as { reason: string }).reason).toContain('"personal"');
+  });
+
   it('binds a member to the organization stored here', async () => {
     const plan = await planImport(
       input({

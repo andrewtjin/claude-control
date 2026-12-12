@@ -258,7 +258,7 @@ function planAccounts(input: PlanInput): AccountStep[] {
     const existing = matches[i];
     if (existing !== undefined) {
       if (input.replace && entry.bundle !== undefined) {
-        const refusal = importIdentityRefusal(existing, entry.bundle.oauthAccount);
+        const refusal = importIdentityRefusal(existing, entry.bundle.oauthAccount, input.accounts);
         if (refusal === undefined) return { kind: 'replace', entry: i, existing };
         return {
           kind: 'skip',

@@ -37,6 +37,7 @@ import {
   isOverloadCode,
   LockTimeoutError,
   RefreshError,
+  type LoginRef,
   type RefreshTokenResult,
   type SlotLiveToken,
   type Vault,
@@ -128,6 +129,14 @@ interface RefreshAttemptState {
  *  dedicated class so the quiet unreadable-bundle fallbacks can never swallow it. */
 class IdentityMismatchError extends Error {}
 
+// Two logins of one account differ only by organization, so that is what a mismatch names.
+function describeLogin(login: LoginRef | undefined, other: LoginRef | undefined): string {
+  const account = String(login?.accountUuid);
+  return isOtherLogin({ accountUuid: login?.accountUuid }, { accountUuid: other?.accountUuid })
+    ? account
+    : `${account} in organization ${String(login?.organizationUuid)}`;
+}
+
 /**
  * Build the `getToken` function the {@link UsagePoller} is wired with. Returns the account's
  * access token when the vault copy is usable AND provably belongs to the account; otherwise
@@ -154,7 +163,7 @@ export function createPollTokenGetter(
     const bundle = await options.vault.readBundle(accountId);
     // Both sides must exist to compare — an uncaptured identity is unverifiable, not guilty.
     if (identity !== undefined && isOtherLogin(bundle.oauthAccount, row)) {
-      const reason = `vault bundle identity mismatch (bundle ${String(bundle.oauthAccount?.accountUuid)} != registry ${String(row?.accountUuid)})`;
+      const reason = `vault bundle identity mismatch (bundle ${describeLogin(bundle.oauthAccount, row)} != registry ${describeLogin(row, bundle.oauthAccount)})`;
       await identity.quarantine(accountId, reason);
       throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
     }
@@ -202,7 +211,7 @@ export function createPollTokenGetter(
       organizationUuid: profile?.organization?.uuid,
     };
     if (!isOtherLogin(live, row)) return token; // drift or match
-    const reason = `token ownership mismatch (profile account ${String(live.accountUuid)} != registry ${row.accountUuid})`;
+    const reason = `token ownership mismatch (profile account ${describeLogin(live, row)} != registry ${describeLogin(row, live)})`;
     await identity.quarantine(accountId, reason);
     throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
   };
@@ -228,7 +237,7 @@ export function createPollTokenGetter(
     if (slotLive !== undefined) {
       // Local identity check: the slot's own identity block must name the account it is filed under.
       if (identity !== undefined && isOtherLogin(slotLive, row)) {
-        const reason = `slot identity mismatch (slot ${String(slotLive.accountUuid)} != registry ${String(row?.accountUuid)})`;
+        const reason = `slot identity mismatch (slot ${describeLogin(slotLive, row)} != registry ${describeLogin(row, slotLive)})`;
         await identity.quarantine(accountId, reason);
         throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
       }

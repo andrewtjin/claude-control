@@ -439,8 +439,10 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
       vault: {
         getActiveId: () => engine.getActiveId(),
         getAccount: (id) => pollVault.getAccount(id),
+        listAllAccounts: () => pollVault.listAllAccounts(),
       },
       claudeJsonPath: paths.claudeJsonPath,
+      openActivation: () => store.getOpenActivationInterval(),
     }),
     // The plan is computed under the executor's policy (see pollerAdvisorOptions).
     advisorOptions: pollerAdvisorOptions({ autoSwitch, greedy, policy: autoSwitchPolicy }),
