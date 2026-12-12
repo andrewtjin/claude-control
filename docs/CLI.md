@@ -54,6 +54,17 @@ twice is merged onto one row (the active one, else the most recently captured), 
 logins under one label keep the earlier row's label while the later one becomes `work-2 (2)`.
 Each repair is printed above the listing it precedes.
 
+cctl treats each organization of one account as its own account. A login that belongs to several
+organizations (a personal plan and a seat in a company team under one email, say) is added once
+per organization, each under its own label: when the sign-in page shows "Select organization",
+choose the one to add. A `relogin` or `reauth` must choose the organization the account was
+added with; both say which one before the sign-in. When `cctl accounts add` stores an organization seat, or a
+second organization of an account already stored, in the shared pool beside an account that may
+be in another organization, it prints a note. Auto-switch can then move a running session between
+organizations, and each such move re-sends the conversation uncached (roughly 10 to 20 times the
+input cost of an ordinary turn) and drops earlier thinking on models that tie thinking to an
+organization. `cctl folder include <folder> <label>` keeps the account to chosen folders instead.
+
 ## Moving accounts to another machine
 
 ```

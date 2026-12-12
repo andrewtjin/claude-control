@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { sharedPoolNote } from './sharedPoolNote.js';
 import { DEFAULT_MOVE_INTERVAL_MS, writeBindGuard } from '@claude-control/daemon';
 import {
   FileCredentialChannel,
@@ -99,6 +100,19 @@ describe('docs/CLI.md on folder rules', () => {
   it('states the move cadence the daemon uses', () => {
     expect(DEFAULT_MOVE_INTERVAL_MS).toBe(60 * 60_000);
     expect(docText()).toContain('A session moves at most once an hour');
+  });
+});
+
+describe('the organization docs', () => {
+  it('quote the cost the shared-pool note states', () => {
+    const cost = 'roughly 10 to 20 times the input cost of an ordinary turn';
+    const row = { quarantined: false, createdAtMs: 0, updatedAtMs: 0 };
+    const seat = { ...row, id: 's', label: 'work', subscriptionType: 'team' };
+    const other = { ...row, id: 'o', label: 'old', subscriptionType: 'pro' };
+    const note = sharedPoolNote(seat, [seat, other]);
+    expect(note?.replace(/\s+/g, ' ')).toContain(cost);
+    expect(docText()).toContain(cost);
+    expect(docText()).toContain('`cctl folder include <folder> <label>` keeps the account');
   });
 });
 
