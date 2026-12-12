@@ -36,6 +36,7 @@ import { sanitizeForTerminal } from './ansi.js';
 import { withCaptureDir } from './captureDir.js';
 import { buildEngine, CliFailure, fail } from './context.js';
 import { sweepBeforeLeaseRefusal } from './leaseCli.js';
+import { sharedPoolNote } from './sharedPoolNote.js';
 import {
   describeSlotRefusal,
   describeSwitchedGroup,
@@ -504,6 +505,18 @@ export interface AddOutcome {
   account: StoredAccount;
   fresh: boolean;
   message: string;
+  // Printed by the command after `message`; the full-screen view shows `message` alone.
+  note?: string;
+}
+
+// Advice only: a registry that cannot be listed must not turn a stored account into a failed add.
+async function noteFor(engine: Engine, account: StoredAccount): Promise<{ note?: string }> {
+  try {
+    const note = sharedPoolNote(account, await engine.listAllAccounts());
+    return note === undefined ? {} : { note };
+  } catch {
+    return {};
+  }
 }
 
 /** Store a login under a label: the current live login, or (with `fresh`) a new one captured in
@@ -517,9 +530,10 @@ export async function addAccount(
   if (opts.fresh) {
     return addFreshAccount(label, opts.loginWindow ?? claudeLoginWindow, onAdded, ctx);
   }
+  const engine = engineOf(ctx);
   let account: StoredAccount;
   try {
-    account = await engineOf(ctx).captureCurrentLogin(label);
+    account = await engine.captureCurrentLogin(label);
   } catch (err) {
     // A refused duplicate (label or login already stored) is the vault's own message.
     const refused = vaultRefusal(err);
@@ -545,6 +559,7 @@ export async function addAccount(
     account,
     fresh: false,
     message: `Added ${account.label} (${account.id}) and set it active.`,
+    ...(await noteFor(engine, account)),
   };
   onAdded(outcome);
   return outcome;
@@ -606,6 +621,7 @@ async function addFreshAccount(
       message:
         `Added ${account.label} (${account.id}). Your current login was not touched - ` +
         `\`cctl switch ${account.label}\` to use it.`,
+      ...(await noteFor(engine, account)),
     };
     onAdded(added);
     return undefined;
@@ -618,6 +634,8 @@ async function addFreshAccount(
 // The command side
 // ---------------------------------------------------------------------------
 
+type Printable = { message: string; note?: string };
+
 /**
  * Run an action for a one-shot command: print its message as one stdout line, and turn an
  * expected refusal into the CLI's error line and exit 1. Anything else escapes as itself.
@@ -627,14 +645,15 @@ async function addFreshAccount(
  * the line shows when the result is known; an announced action is not printed again at the end.
  */
 export async function runAccountAction(
-  action: (announce: (outcome: { message: string }) => void) => Promise<{ message: string }>,
+  action: (announce: (outcome: Printable) => void) => Promise<Printable>,
 ): Promise<void> {
   let announced = false;
-  const announce = (outcome: { message: string }): void => {
+  const announce = (outcome: Printable): void => {
     announced = true;
     process.stdout.write(`${outcome.message}\n`);
+    if (outcome.note !== undefined) process.stdout.write(`${outcome.note}\n`);
   };
-  let outcome: { message: string };
+  let outcome: Printable;
   try {
     outcome = await action(announce);
   } catch (err) {

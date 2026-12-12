@@ -481,6 +481,23 @@ describe('addAccount (the current login)', () => {
     expect(onAdded.mock.calls).toEqual([[out]]);
   });
 
+  it('carries the shared-pool note when the stored account is a seat beside another organization', async () => {
+    const seat = { ...work, id: 'new-1', label: 'seat', subscriptionType: 'team' };
+    engine.captureCurrentLogin.mockResolvedValueOnce(seat);
+    engine.listAllAccounts.mockResolvedValueOnce([work, seat]);
+    const out = await addAccount('seat', {}, ctx);
+    expect(out.message).toBe('Added seat (new-1) and set it active.');
+    expect(out.note).toContain('note: "seat" is an organization seat in the shared pool.');
+  });
+
+  it('stores the account without a note when the registry cannot be listed afterwards', async () => {
+    engine.captureCurrentLogin.mockResolvedValueOnce({ ...work, id: 'new-1', label: 'seat' });
+    engine.listAllAccounts.mockRejectedValueOnce(new Error('registry busy'));
+    const out = await addAccount('seat', {}, ctx);
+    expect(out.message).toBe('Added seat (new-1) and set it active.');
+    expect(out).not.toHaveProperty('note');
+  });
+
   it('points a capture inside a folder profile at --fresh', async () => {
     engine.captureCurrentLogin.mockRejectedValueOnce(
       new SwitchEngineError('cannot capture inside a folder profile', 'capture_in_profile'),
@@ -686,6 +703,32 @@ describe('runAccountAction with a fresh add', () => {
       },
     ]);
     expect(existsSync(dirs[0]!)).toBe(false);
+  });
+
+  it('prints the shared-pool note straight after the added line', async () => {
+    const seat = { ...work, id: 'new-1', label: 'second', subscriptionType: 'team' };
+    engine.captureFromConfigDir.mockResolvedValueOnce(seat);
+    engine.captureFromKeychainDelta.mockResolvedValueOnce(seat);
+    engine.listAllAccounts.mockResolvedValueOnce([work, seat]);
+    const writes: string[] = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      await runAccountAction((announce) =>
+        addAccount(
+          'second',
+          { fresh: true, loginWindow: () => Promise.resolve(undefined), onAdded: announce },
+          ctx,
+        ),
+      );
+    } finally {
+      write.mockRestore();
+    }
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toMatch(/^Added second \(new-1\)\./);
+    expect(writes[1]).toMatch(/^note: "second" is an organization seat in the shared pool\.\n/);
   });
 
   it('reports a vault refusal and a vault fault as the same error line the entry point prints', async () => {

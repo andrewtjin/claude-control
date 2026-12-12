@@ -2159,6 +2159,16 @@ describe('account commands print exactly what they always have', () => {
     expect(engine.removeAccount).toHaveBeenCalledTimes(1);
   });
 
+  it('add: the shared-pool note follows the added line', async () => {
+    const seat = { ...work, id: 'id-2', label: 'new', subscriptionType: 'team' };
+    engine.captureCurrentLogin.mockResolvedValueOnce(seat);
+    engine.listAccounts.mockImplementation(() => Promise.resolve([work, seat]));
+    const r = await runCli(['accounts', 'add', 'new']);
+    expect(r.out.split('\n')[0]).toBe('Added new (id-2) and set it active.');
+    expect(r.out.split('\n')[1]).toBe('note: "new" is an organization seat in the shared pool.');
+    expect(r.out.endsWith("cctl folder include <folder> 'new'\n")).toBe(true);
+  });
+
   it('add: the added line and each refusal', async () => {
     engine.captureCurrentLogin.mockResolvedValueOnce({ ...work, label: 'new' });
     expect((await runCli(['accounts', 'add', 'new'])).out).toBe(
