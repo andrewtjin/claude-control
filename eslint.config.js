@@ -5,6 +5,15 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import prettier from 'eslint-config-prettier';
 
+const accountIdIn = (field) =>
+  `:matches([${field}.property.name='accountUuid'], [${field}.property.value='accountUuid'], ` +
+  `[${field}.expression.property.name='accountUuid'], [${field}.expression.property.value='accountUuid'])`;
+const LOGIN_MESSAGE =
+  'An account id alone does not name a login: one account can sign in to several ' +
+  'organizations. Compare with compareLogins / isOtherLogin / mayBeSameLogin, or look a row up ' +
+  'with findLogin / loginsMatching, from switch-engine login.ts.';
+const EQUALITY = 'BinaryExpression[operator=/^(===|!==|==|!=)$/]';
+
 export default tseslint.config(
   {
     ignores: ['**/dist/**', '**/*.tsbuildinfo', 'coverage/**', '**/node_modules/**'],
@@ -30,6 +39,27 @@ export default tseslint.config(
       '@typescript-eslint/no-misused-promises': 'error',
       // Credentials/JSON come in as `unknown`; force explicit narrowing rather than `any` leaks.
       '@typescript-eslint/no-explicit-any': 'warn',
+    },
+  },
+  {
+    files: ['packages/*/src/**/*.ts'],
+    ignores: ['**/*.test.ts', 'packages/*/src/testing/**', 'packages/switch-engine/src/login.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: `${EQUALITY}${accountIdIn('left')}:not([right.type='Identifier'][right.name='undefined'])`,
+          message: LOGIN_MESSAGE,
+        },
+        {
+          selector: `${EQUALITY}${accountIdIn('right')}:not([left.type='Identifier'][left.name='undefined'])`,
+          message: LOGIN_MESSAGE,
+        },
+        {
+          selector: `CallExpression[callee.property.name=/^(has|get|set|add)$/]${accountIdIn('arguments.0')}`,
+          message: LOGIN_MESSAGE,
+        },
+      ],
     },
   },
   {
