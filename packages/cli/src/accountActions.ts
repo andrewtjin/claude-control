@@ -468,6 +468,8 @@ function vaultRefusal(err: unknown): AccountActionError | undefined {
  */
 export type LoginWindow = (captureDir: string) => Promise<Error | undefined>;
 
+const PICK_ORGANIZATION = 'If the sign-in page asks you to select an organization, choose ';
+
 /** The default {@link LoginWindow}: the three steps on stdout, then an interactive `claude` on
  *  this terminal with `CLAUDE_CONFIG_DIR` pointed at the throwaway dir. */
 export const claudeLoginWindow: LoginWindow = (captureDir) => {
@@ -475,7 +477,9 @@ export const claudeLoginWindow: LoginWindow = (captureDir) => {
     'Opening a throwaway Claude window. In it:\n' +
       '  1. /login - pick the NEW account in the browser (it may preselect the current one).\n' +
       '  2. Send one short message so the login completes.\n' +
-      '  3. /exit\n\n',
+      '  3. /exit\n' +
+      `${PICK_ORGANIZATION}the one to add. ` +
+      'Each organization of one account is added as its own cctl account.\n\n',
   );
   const run = spawnSync('claude', [], {
     stdio: 'inherit',
@@ -484,6 +488,20 @@ export const claudeLoginWindow: LoginWindow = (captureDir) => {
   });
   return Promise.resolve(run.error);
 };
+
+// Nothing to say for a row that records no organization; the name is read from its stored bundle.
+export async function organizationHint(
+  engine: Pick<Engine, 'storedOrganizationName'>,
+  account: StoredAccount,
+): Promise<string> {
+  if (account.organizationUuid === undefined) return '';
+  const name = await engine.storedOrganizationName(account.id);
+  const which =
+    name === undefined
+      ? `the organization "${sanitizeForTerminal(account.label)}" was added with`
+      : sanitizeForTerminal(name);
+  return `${PICK_ORGANIZATION}${which}.\n`;
+}
 
 /** Options for {@link addAccount}, matching `cctl accounts add`'s flags. */
 export interface AddOptions {

@@ -2306,7 +2306,8 @@ export class Vault {
       throw new VaultError(
         `this login is account ${row.id} ("${row.label}"), which is already stored${clause}; run ` +
           `\`cctl accounts relogin ${shellQuoteArg(row.label, this.platform)}\` to refresh it ` +
-          'instead of adding a duplicate',
+          "instead of adding a duplicate; to add the same account's login in another " +
+          'organization, choose that organization on the sign-in page',
         { code: 'login_stored' },
       );
     }

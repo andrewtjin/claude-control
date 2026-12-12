@@ -130,6 +130,35 @@ describe('exportBundle', () => {
   });
 });
 
+describe('storedOrganizationName', () => {
+  const named = (name: string | undefined): CredentialBundle => ({
+    claudeAiOauth: { accessToken: 'A1', refreshToken: 'r-A1', expiresAt: NOW + HOUR },
+    oauthAccount: {
+      accountUuid: 'u-work',
+      ...(name !== undefined ? { organizationName: name } : {}),
+    },
+  });
+
+  it('reads the name from the stored identity block, without refreshing', async () => {
+    const h = await harness();
+    const a = await h.engine.addAccount('work', named('Example Co'));
+    expect(await h.engine.storedOrganizationName(a.id)).toBe('Example Co');
+    expect((await h.vault.readBundle(a.id)).claudeAiOauth.accessToken).toBe('A1');
+  });
+
+  it('is undefined for a block that names none, an empty name, and a bundle that is not there', async () => {
+    const h = await harness();
+    const none = await h.engine.addAccount('none', named(undefined));
+    expect(await h.engine.storedOrganizationName(none.id)).toBeUndefined();
+    const empty = await h.vault.addAccount('empty', {
+      ...named(''),
+      oauthAccount: { accountUuid: 'u-empty', organizationName: '' },
+    });
+    expect(await h.engine.storedOrganizationName(empty.id)).toBeUndefined();
+    expect(await h.engine.storedOrganizationName('nope')).toBeUndefined();
+  });
+});
+
 describe('addPendingAccount', () => {
   it('stores a quarantined row with its identity and no bundle', async () => {
     const h = await harness();

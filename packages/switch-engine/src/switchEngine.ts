@@ -1513,6 +1513,16 @@ export class SwitchEngine {
     });
   }
 
+  // Read-only: no lock, no refresh, no network. Undefined when the bundle is unreadable or unnamed.
+  async storedOrganizationName(accountId: string): Promise<string | undefined> {
+    try {
+      const name = (await this.vault.readBundle(accountId)).oauthAccount?.organizationName;
+      return typeof name === 'string' && name !== '' ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Store an account that comes without credentials: a registry row carrying the identity it is
    * known by, quarantined until a re-login (`cctl accounts relogin`) writes its bundle. The re-login

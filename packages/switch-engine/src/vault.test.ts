@@ -732,6 +732,18 @@ describe('one name, one login: addAccount refusals', () => {
     expect(await v.listAccounts()).toHaveLength(1);
   });
 
+  it('says how to add the same account in another organization', async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await expect(v.addAccount('again', orgBundle('w2', 'org-a'))).rejects.toMatchObject({
+      code: 'login_stored',
+      message:
+        `this login is account ${work.id} ("work"), which is already stored; run ` +
+        "`cctl accounts relogin 'work'` to refresh it instead of adding a duplicate; to add the " +
+        "same account's login in another organization, choose that organization on the sign-in page",
+    });
+  });
+
   it('still adds a new login under a new label, and trims the label', async () => {
     const v = await vault();
     await v.addAccount('work-2', bundle('a'));
