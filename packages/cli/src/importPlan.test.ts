@@ -1123,3 +1123,70 @@ describe('seatLine', () => {
     ]);
   });
 });
+
+describe('planImport: one account in two organizations', () => {
+  const inOrg = (label: string, organizationUuid: string) =>
+    entry(label, { accountUuid: 'uuid-me', organizationUuid });
+
+  it('finds each organization stored here as its own account', async () => {
+    const plan = await planImport(
+      input({
+        payload: payload({ accounts: [inOrg('personal', 'org-b'), inOrg('work', 'org-a')] }),
+        accounts: [
+          local(ID1, 'work', { accountUuid: 'uuid-me', organizationUuid: 'org-a' }),
+          local(ID2, 'personal', { accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+        ],
+      }),
+    );
+    expect(plan.accounts.map((s) => [s.kind, s.kind === 'add' ? s.label : s.existing.id])).toEqual([
+      ['skip', ID2],
+      ['skip', ID1],
+    ]);
+  });
+
+  it('adds the other organization of an account stored here', async () => {
+    const plan = await planImport(
+      input({
+        payload: payload({ accounts: [inOrg('personal', 'org-b')] }),
+        accounts: [local(ID1, 'work', { accountUuid: 'uuid-me', organizationUuid: 'org-a' })],
+      }),
+    );
+    expect(plan.accounts).toMatchObject([{ kind: 'add', label: 'personal' }]);
+  });
+
+  it('binds each member to its own organization, and drops a bare account id it cannot place', async () => {
+    const plan = await planImport(
+      input({
+        payload: payload({
+          accounts: [inOrg('work', 'org-a'), inOrg('personal', 'org-b')],
+          rules: [
+            fileRule({
+              folders: ['/proj'],
+              include: ['uuid-me/org-b'],
+              exclude: ['uuid-me/org-a'],
+            }),
+            fileRule({ folders: ['/other'], include: ['uuid-me'] }),
+          ],
+        }),
+      }),
+    );
+    expect(plan.rules[0]).toMatchObject({
+      include: [{ entry: 1, label: 'personal' }],
+      exclude: [{ entry: 0, label: 'work' }],
+    });
+    expect(plan.rules[1]).toMatchObject({ include: [], dropped: ['uuid-me'] });
+  });
+
+  it('binds a member to the organization stored here', async () => {
+    const plan = await planImport(
+      input({
+        payload: payload({ rules: [fileRule({ folders: ['/proj'], exclude: ['uuid-me/org-b'] })] }),
+        accounts: [
+          local(ID1, 'work', { accountUuid: 'uuid-me', organizationUuid: 'org-a' }),
+          local(ID2, 'personal', { accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+        ],
+      }),
+    );
+    expect(plan.rules[0]!.exclude).toEqual([{ existingId: ID2, label: 'personal' }]);
+  });
+});

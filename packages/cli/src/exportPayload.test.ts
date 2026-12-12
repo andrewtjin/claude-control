@@ -514,3 +514,72 @@ describe("a rule's identity (its origin)", () => {
     expect(refusal(q)).toContain(`the rule ${MADE_HERE} is listed twice`);
   });
 });
+
+describe('one account in two organizations', () => {
+  const inOrg = (id: string, label: string, organizationUuid?: string) =>
+    account(id, label, {
+      accountUuid: 'uuid-me',
+      ...(organizationUuid !== undefined ? { organizationUuid } : {}),
+    });
+  const orgWork = inOrg('id-work', 'work', 'org-a');
+  const orgPersonal = inOrg('id-personal', 'personal', 'org-b');
+  const tokensIn = (access: string, organizationUuid: string): CredentialBundle => ({
+    claudeAiOauth: { accessToken: access, refreshToken: 'r-' + access, expiresAt: 5 },
+    oauthAccount: { accountUuid: 'uuid-me', organizationUuid },
+  });
+  const pairPayload = (): ExportPayload =>
+    buildExportPayload({
+      accounts: [orgWork, orgPersonal, spare],
+      bundles: new Map([
+        ['id-work', tokensIn('W', 'org-a')],
+        ['id-personal', tokensIn('P', 'org-b')],
+      ]),
+      rules: [
+        rule('r1', { folders: ['/p'], include: ['id-work', 'id-spare'], exclude: ['id-personal'] }),
+      ],
+      allAccounts: [orgWork, orgPersonal, spare],
+      config: undefined,
+      nowMs: 42,
+      cctlVersion: '1.1.0',
+      platform: 'linux',
+    });
+
+  it('names each login of the pair by account and organization, and every other by account', () => {
+    expect(pairPayload().rules[0]).toMatchObject({
+      include: ['uuid-me/org-a', 'u-spare'],
+      exclude: ['uuid-me/org-b'],
+    });
+  });
+
+  it('names a third login of the account that records no organization by its label', () => {
+    const standby = inOrg('id-standby', 'standby');
+    const p = buildExportPayload({
+      accounts: [orgWork, orgPersonal, standby],
+      bundles: new Map(),
+      rules: [rule('r1', { folders: ['/p'], include: ['id-standby'] })],
+      allAccounts: [orgWork, orgPersonal, standby],
+      config: undefined,
+      nowMs: 42,
+      cctlVersion: '1.1.0',
+      platform: 'linux',
+    });
+    expect(p.rules[0]!.include).toEqual(['standby']);
+  });
+
+  it('reads the pair back as two accounts', () => {
+    const p = pairPayload();
+    expect(parseExportPayload(JSON.stringify(p))).toEqual(p);
+  });
+
+  it("refuses an entry whose tokens are the account's other organization", () => {
+    const p = pairPayload();
+    p.accounts[0]!.bundle = tokensIn('W', 'org-b');
+    expect(refusal(p)).toContain('carries the tokens of another');
+  });
+
+  it('still refuses one organization listed twice', () => {
+    const p = pairPayload();
+    p.accounts.push({ ...p.accounts[0]!, label: 'again' });
+    expect(refusal(p)).toContain('listed twice');
+  });
+});

@@ -621,3 +621,72 @@ describe('createPollTokenGetter — slot-live accounts', () => {
     expect(quarantined).toEqual(['a1']);
   });
 });
+
+describe('createPollTokenGetter: one account in two organizations', () => {
+  const row: AccountIdentityRow = {
+    accountUuid: 'uuid-me',
+    organizationUuid: 'org-a',
+    quarantined: false,
+  };
+  const inOrg = (organizationUuid: string): CredentialBundle => ({
+    claudeAiOauth: { accessToken: 'tok', refreshToken: 'r-tok', expiresAt: 10 * HOUR },
+    oauthAccount: { accountUuid: 'uuid-me', organizationUuid },
+  });
+  const profileIn =
+    (organization: string): ProfileFetch =>
+    () =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({ account: { uuid: 'uuid-me' }, organization: { uuid: organization } }),
+      });
+  const slotIn = (organizationUuid: string): SlotLiveToken => ({
+    slot: 'group:g1',
+    accessToken: 'live-tok',
+    expiresAt: 10 * HOUR,
+    accountUuid: 'uuid-me',
+    organizationUuid,
+  });
+
+  function getter(bundle: CredentialBundle, profile: ProfileFetch, slot?: SlotLiveToken) {
+    const { identity, quarantined } = fakeIdentity(row, profile);
+    const { engine } = fakeEngine(
+      () => Promise.reject(new Error('unused')),
+      () => Promise.resolve(slot),
+    );
+    const getToken = createPollTokenGetter({
+      vault: fakeVault(new Map([['a1', bundle]])),
+      engine,
+      minTtlMs: MIN_TTL_MS,
+      clock: () => 0,
+      identity,
+    });
+    return { getToken, quarantined };
+  }
+
+  it("quarantines a bundle whose block names the account's other organization", async () => {
+    const { getToken, quarantined } = getter(inOrg('org-b'), profileIn('org-a'));
+    await expect(getToken('a1')).rejects.toThrow(/identity mismatch.*quarantined/);
+    expect(quarantined.map((q) => q.id)).toEqual(['a1']);
+  });
+
+  it('quarantines a token the profile endpoint places in the other organization', async () => {
+    const { getToken, quarantined } = getter(inOrg('org-a'), profileIn('org-b'));
+    await expect(getToken('a1')).rejects.toThrow(/token ownership mismatch.*quarantined/);
+    expect(quarantined.map((q) => q.id)).toEqual(['a1']);
+  });
+
+  it('quarantines a slot whose identity names the other organization', async () => {
+    const { getToken, quarantined } = getter(inOrg('org-a'), profileIn('org-a'), slotIn('org-b'));
+    await expect(getToken('a1')).rejects.toThrow(/slot identity mismatch/);
+    expect(quarantined.map((q) => q.id)).toEqual(['a1']);
+  });
+
+  it('hands out the token of the same organization on every path', async () => {
+    const vaultPath = getter(inOrg('org-a'), profileIn('org-a'));
+    expect(await vaultPath.getToken('a1')).toBe('tok');
+    const slotPath = getter(inOrg('org-a'), profileIn('org-a'), slotIn('org-a'));
+    expect(await slotPath.getToken('a1')).toBe('live-tok');
+    expect([...vaultPath.quarantined, ...slotPath.quarantined]).toEqual([]);
+  });
+});

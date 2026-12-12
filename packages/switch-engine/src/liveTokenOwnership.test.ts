@@ -223,6 +223,34 @@ describe('rotation adoption refuses a token it cannot attribute', () => {
   });
 });
 
+describe('rotation adoption with one account in two organizations', () => {
+  const inOrg = (t: string, organizationUuid: string, expiresAt: number): CredentialBundle => ({
+    claudeAiOauth: { accessToken: 'at-' + t, refreshToken: 'rt-' + t, expiresAt },
+    oauthAccount: { accountUuid: 'uuid-me', emailAddress: 'me@example.com', organizationUuid },
+  });
+
+  for (const storedOther of [false, true]) {
+    it(`never adopts a newer live token into the previous row when the live block names another organization${storedOther ? ' that is stored' : ''}`, async () => {
+      const h = await harness();
+      const e = h.mk();
+      const A = await e.addAccount('work', inOrg('A', 'org-a', NOW + 2 * HOUR));
+      if (storedOther) await e.addAccount('personal', inOrg('B', 'org-b', NOW + 8 * HOUR));
+      const R = await e.addAccount('R', bundle('R', NOW + 8 * HOUR));
+      await e.activate(A.id, { force: true });
+      await h.global.writeLiveCredentials({
+        accessToken: 'at-X',
+        refreshToken: 'rt-X',
+        expiresAt: NOW + 9 * HOUR,
+      });
+      await h.global.writeOauthAccount({ accountUuid: 'uuid-me', organizationUuid: 'org-b' });
+
+      await h.mk().activate(R.id, { force: true, origin: 'auto' });
+
+      expect((await h.vault.readBundle(A.id)).claudeAiOauth.refreshToken).toBe('rt-A');
+    });
+  }
+});
+
 describe('checkSlots and repairSlots see a slot whose token and identity disagree', () => {
   it('reports it, and the repair re-seats the account the token belongs to', async () => {
     const h = await harness();
