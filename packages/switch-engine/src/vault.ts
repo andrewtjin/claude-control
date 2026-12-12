@@ -54,6 +54,7 @@ import { sanitizeTerminalText } from './terminalSafe.js';
 import {
   duplicateLogins,
   findLogin,
+  holdsAccountInTwoOrganizations,
   isOtherLogin,
   loginsMatching,
   mayBeSameLogin,
@@ -298,11 +299,14 @@ const RULES_SCHEMA_VERSION_ALIASES = 3;
  *  blind to the session running on it. Stamped 4 only while a parallel session exists, and back to
  *  3 or 2 once the last one ends. */
 const RULES_SCHEMA_VERSION_LEASES = 4;
+// Older builds key logins on the account id alone, so one account in two organizations would merge.
+const RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS = 5;
 /** Every rules schema this build reads (1 is migrated, see below). */
 export const RULES_SCHEMA_VERSIONS_READ: readonly number[] = [
   2,
   RULES_SCHEMA_VERSION_ALIASES,
   RULES_SCHEMA_VERSION_LEASES,
+  RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS,
 ];
 /** Schema tag of the set-bound groups `groups.json` held before folder rules. Still READ, and
  *  migrated to {@link RULES_SCHEMA_VERSION} in memory (written back as such on the next write). Any
@@ -641,7 +645,7 @@ function validateRulesFile(
   }
   return {
     file: {
-      schemaVersion: rulesSchemaVersionFor(rules),
+      schemaVersion: rulesSchemaVersionFor(rules, reserved),
       generation: value.generation as number,
       reserved,
       rules,
@@ -652,7 +656,11 @@ function validateRulesFile(
 
 /** The schema tag a `groups.json` holding `rules` is written with (see
  *  {@link RULES_SCHEMA_VERSION_ALIASES}). */
-function rulesSchemaVersionFor(rules: readonly FolderRule[]): RulesFile['schemaVersion'] {
+function rulesSchemaVersionFor(
+  rules: readonly FolderRule[],
+  rows: readonly StoredAccount[],
+): RulesFile['schemaVersion'] {
+  if (holdsAccountInTwoOrganizations(rows)) return RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS;
   if (rules.some(isLeaseRule)) return RULES_SCHEMA_VERSION_LEASES;
   return rules.some((r) => (r.aliases?.length ?? 0) > 0)
     ? RULES_SCHEMA_VERSION_ALIASES
@@ -1231,6 +1239,7 @@ interface RegistryState {
   /** True when a reserved id (or a reserved global active id) still lingered in `accounts.json` and
    *  the next shared write must drop it. See {@link Vault.heal}. */
   needsSharedRewrite: boolean;
+  rulesTagOnDisk: number | undefined;
 }
 
 /** Every row in the one logical registry — shared rows plus the reserved rows — as a flat list, for
@@ -1392,6 +1401,8 @@ export class Vault {
       generation: rulesFile.generation,
       rulesExtras,
       needsSharedRewrite,
+      rulesTagOnDisk:
+        rawRules === undefined ? undefined : (rawRules as { schemaVersion?: number }).schemaVersion,
     };
   }
 
@@ -1413,7 +1424,12 @@ export class Vault {
       activeId: st.activeId,
       accounts: st.shared,
     };
+    // The fence stands before a pair reaches accounts.json, and falls only after it has left.
+    const fenced = st.rulesTagOnDisk === RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS;
+    const fence = holdsAccountInTwoOrganizations(allRowsOf(st));
+    if (fence && !fenced) await this.saveRules(st);
     await atomicWriteFile(this.registryPath(), JSON.stringify(out, null, 2));
+    if (fenced && !fence) await this.saveRules(st);
   }
 
   /** Persist the reserved side and the rules, as schema 2 — or 3 while an alias scope exists (see
@@ -1424,7 +1440,7 @@ export class Vault {
    *  last, so an unknown field can never shadow one of them. */
   private async saveRules(st: RegistryState): Promise<void> {
     const file: RulesFile = {
-      schemaVersion: rulesSchemaVersionFor(st.rules),
+      schemaVersion: rulesSchemaVersionFor(st.rules, allRowsOf(st)),
       generation: st.generation + 1,
       reserved: st.reserved,
       rules: st.rules,
@@ -1458,6 +1474,7 @@ export class Vault {
     }
     await atomicWriteFile(this.rulesPath(), text);
     st.generation = file.generation;
+    st.rulesTagOnDisk = file.schemaVersion;
   }
 
   /**
@@ -1471,8 +1488,12 @@ export class Vault {
    */
   async heal(): Promise<boolean> {
     const st = await this.loadState();
-    if (!st.needsSharedRewrite) return false;
-    await this.saveShared(st);
+    const restamp =
+      holdsAccountInTwoOrganizations(allRowsOf(st)) &&
+      st.rulesTagOnDisk !== RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS;
+    if (!st.needsSharedRewrite && !restamp) return false;
+    if (restamp) await this.saveRules(st);
+    if (st.needsSharedRewrite) await this.saveShared(st);
     return true;
   }
 

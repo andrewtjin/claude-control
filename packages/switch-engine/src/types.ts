@@ -276,7 +276,7 @@ export interface SessionLease {
  *  content needs, so a build that cannot honor a kind of rule refuses the file instead of ignoring
  *  it: 4 while a parallel session exists, else 3 while some rule carries an alias scope, else 2. */
 export interface RulesFile {
-  schemaVersion: 2 | 3 | 4;
+  schemaVersion: 2 | 3 | 4 | 5;
   /** Bumped on every write; the guard snapshot (see {@link FolderBindingSnapshot}) carries it so a
    *  stale snapshot can be detected. */
   generation: number;

@@ -203,7 +203,7 @@ describe('the vault: schema 4 while a parallel session exists', () => {
     expect(file.rules).toEqual([]);
   });
 
-  it('the loader accepts 4 and refuses 5; an older build accepting only 2 and 3 refuses 4', async () => {
+  it('the loader accepts 4 and refuses 6; an older build accepting only 2 and 3 refuses 4', async () => {
     const { vault, A, groups } = await vaultWithThree();
     await vault.createRule({
       folders: [],
@@ -215,8 +215,8 @@ describe('the vault: schema 4 while a parallel session exists', () => {
     expect(() => assertReadableRulesSchema(file.schemaVersion, [2, 3])).toThrow(
       /unsupported schemaVersion \(4\)/,
     );
-    await writeFile(groups, JSON.stringify({ ...file, schemaVersion: 5 }));
-    await expect(vault.listRules()).rejects.toThrow(/unsupported schemaVersion \(5\)/);
+    await writeFile(groups, JSON.stringify({ ...file, schemaVersion: 6 }));
+    await expect(vault.listRules()).rejects.toThrow(/unsupported schemaVersion \(6\)/);
   });
 
   it('a removed lease is not resurrected from the carried-forward extras', async () => {
