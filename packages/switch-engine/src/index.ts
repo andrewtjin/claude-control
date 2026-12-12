@@ -186,6 +186,17 @@ export {
   type BuildSnapshotInput,
 } from './folderBindings.js';
 export { resolveAccountRef, type ResolveResult } from './resolveAccount.js';
+export {
+  compareLogins,
+  duplicateLogins,
+  findLogin,
+  holdsAccountInTwoOrganizations,
+  isOtherLogin,
+  loginsMatching,
+  mayBeSameLogin,
+  type LoginMatch,
+  type LoginRef,
+} from './login.js';
 // Process identity for parallel sessions (`cctl claude --account`): who holds one and whether it runs.
 export {
   LEASE_START_TOLERANCE_MS,

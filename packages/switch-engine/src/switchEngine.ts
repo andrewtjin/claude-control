@@ -46,6 +46,7 @@ import {
 import { IntentStore } from './intent.js';
 import { LOCK_STALE_MS, acquireLock, yieldLock, type Lock, type LockOptions } from './lock.js';
 import { noopLogger, type Logger } from './logger.js';
+import { compareLogins, findLogin, isOtherLogin, loginsMatching, mayBeSameLogin } from './login.js';
 import {
   DEFAULT_REFRESH_SKEW_MS,
   exchangeAuthorizationCode as defaultExchange,
@@ -1096,6 +1097,29 @@ function anchorValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+// Why a login of `existing`'s own account is still not `existing`'s, as a refusal clause.
+function organizationRefusal(
+  existing: StoredAccount,
+  reported: OauthAccount,
+  rows: readonly StoredAccount[],
+): string | undefined {
+  const step = `choose the organization "${existing.label}" was added in on the sign-in page's "Select organization" step`;
+  const match = compareLogins(existing, reported);
+  if (match === 'different' && !isOtherLogin(existing, { accountUuid: reported.accountUuid })) {
+    const organization =
+      anchorValue(reported.organizationName) ?? anchorValue(reported.organizationUuid);
+    return `is the account of "${existing.label}" signed in to another organization (${String(organization)}); ${step}`;
+  }
+  if (match !== 'likely') return undefined;
+  const sibling = loginsMatching(rows, reported).find((r) => r.id !== existing.id);
+  if (sibling === undefined) return undefined;
+  const why =
+    anchorValue(reported.organizationUuid) === undefined
+      ? 'it names no organization'
+      : `"${existing.label}" records none`;
+  return `may be "${sibling.label}" instead, another login of the same account, since ${why}; ${step}`;
+}
+
 /**
  * Why the identity a login REPORTED may not be written under `existing` — as a clause for the
  * refusal message — or `undefined` when it may.
@@ -1121,6 +1145,7 @@ function anchorValue(value: unknown): string | undefined {
 function reloginIdentityRefusal(
   existing: StoredAccount,
   reported: OauthAccount | undefined,
+  rows: readonly StoredAccount[],
 ): string | undefined {
   if (reported === undefined) return undefined;
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(reported[key]);
@@ -1128,7 +1153,9 @@ function reloginIdentityRefusal(
   const storedUuid = existing.accountUuid;
   const claimedUuid = claimed('accountUuid');
   if (storedUuid !== undefined && claimedUuid !== undefined) {
-    if (storedUuid === claimedUuid) return undefined;
+    const organization = organizationRefusal(existing, reported, rows);
+    if (organization !== undefined) return organization;
+    if (!isOtherLogin(existing, reported)) return undefined;
     return `is a different account (${claimed('emailAddress') ?? claimedUuid}) than "${existing.label}"`;
   }
 
@@ -1176,11 +1203,13 @@ export function importIdentityRefusal(
   if (brought === undefined) return "the file's tokens do not say which login they belong to";
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(brought[key]);
   if (existing.accountUuid !== undefined) {
+    const match = compareLogins(existing, brought);
+    if (match === 'unknown') return "the file's tokens do not name the login they belong to";
+    if (match !== 'different') return undefined;
     const uuid = claimed('accountUuid');
-    if (uuid === undefined) return "the file's tokens do not name the login they belong to";
-    return uuid === existing.accountUuid
-      ? undefined
-      : `the file's tokens belong to another login (${uuid})`;
+    return isOtherLogin(existing, { accountUuid: uuid })
+      ? `the file's tokens belong to another login (${String(uuid)})`
+      : `the file's tokens belong to this account's login in another organization (${String(claimed('organizationUuid'))})`;
   }
   const anchors = IDENTITY_ANCHORS.filter((key) => existing[key] !== undefined);
   if (anchors.length === 0) {
@@ -2159,13 +2188,10 @@ export class SwitchEngine {
     const byIdentity = await this.activeIdIn(slotId, picture);
     if (byIdentity !== null) owners.add(byIdentity);
     else {
-      const uuid = anchorValue(
-        (await credStore.readOauthAccount().catch(() => undefined))?.accountUuid,
-      );
-      const named = [...picture.shared, ...picture.reserved].find(
-        (a) => uuid !== undefined && a.accountUuid === uuid,
-      );
-      if (named !== undefined) owners.add(named.id);
+      const block = await credStore.readOauthAccount().catch(() => undefined);
+      for (const named of loginsMatching([...picture.shared, ...picture.reserved], block)) {
+        owners.add(named.id);
+      }
     }
     const tokens = stored ?? (await this.vault.readStoredTokens());
     for (const id of tokens.holdersOf(live)) owners.add(id);
@@ -2353,6 +2379,9 @@ export class SwitchEngine {
       accessToken: creds.accessToken,
       expiresAt: creds.expiresAt,
       ...(oauth?.accountUuid !== undefined ? { accountUuid: oauth.accountUuid } : {}),
+      ...(oauth?.organizationUuid !== undefined
+        ? { organizationUuid: oauth.organizationUuid }
+        : {}),
     };
   }
 
@@ -3102,7 +3131,7 @@ export class SwitchEngine {
     opts: {
       keepOut: ReadonlySet<string>;
       pending: readonly PendingImportAccount[];
-      logins: ReadonlyArray<{ id: string; accountUuid: string }>;
+      logins: ReadonlyArray<{ id: string; accountUuid: string; organizationUuid?: string }>;
       settle: boolean;
       revived?: readonly string[];
       avoid?: ReadonlyMap<string, string>;
@@ -3130,6 +3159,7 @@ export class SwitchEngine {
       id: p.id,
       label: p.label,
       ...(p.accountUuid !== undefined ? { accountUuid: p.accountUuid } : {}),
+      ...(p.organizationUuid !== undefined ? { organizationUuid: p.organizationUuid } : {}),
       quarantined: !p.withTokens,
       ...(p.autoSwitchExcluded === true ? { autoSwitchExcluded: true } : {}),
       createdAtMs: 0,
@@ -3790,7 +3820,7 @@ export class SwitchEngine {
    */
   private async importStates(
     picture: RegistryPicture,
-    named: ReadonlyArray<{ id: string; accountUuid?: string }>,
+    named: ReadonlyArray<{ id: string; accountUuid?: string; organizationUuid?: string }>,
   ): Promise<SlotStates> {
     const owners = await this.slotOccupancy(picture);
     const active = new Map<SlotId, string | null>();
@@ -3801,16 +3831,11 @@ export class SwitchEngine {
       if (occupant.hasLogin) {
         withLogin.add(slotId);
         if (id === null && named.length > 0) {
-          const login = anchorValue(
-            (
-              await this.slotRuntime(slotId)
-                .credStore.readOauthAccount()
-                .catch(() => undefined)
-            )?.accountUuid,
-          );
-          const matches = login === undefined ? [] : named.filter((a) => a.accountUuid === login);
-          for (const account of matches) owners.get(slotId)?.add(account.id);
-          id = matches[0]?.id ?? null;
+          const login = await this.slotRuntime(slotId)
+            .credStore.readOauthAccount()
+            .catch(() => undefined);
+          for (const account of loginsMatching(named, login)) owners.get(slotId)?.add(account.id);
+          id = findLogin(named, login)?.id ?? null;
         }
       }
       active.set(slotId, id);
@@ -5368,16 +5393,19 @@ export class SwitchEngine {
     const refreshPrint = tokenPrints(live).refresh;
     const oauth = await credStore.readOauthAccount().catch(() => undefined);
     const uuid = anchorValue(oauth?.accountUuid);
-    const named = uuid !== undefined ? allRows.find((r) => r.accountUuid === uuid) : undefined;
+    const named = findLogin(allRows, oauth);
     const holders = stored.holdersOf(live);
-    const uuidOf = (id: string): string | undefined =>
-      allRows.find((r) => r.id === id)?.accountUuid;
+    const notTheBlocks = (id: string): boolean =>
+      isOtherLogin(
+        allRows.find((r) => r.id === id),
+        oauth,
+      );
     if (named !== undefined && holders.includes(named.id)) {
       return { id: named.id, hasCreds: true, refreshPrint };
     }
     if (holders.length > 1) {
       const contradicted =
-        uuid !== undefined && (named !== undefined || holders.some((h) => uuidOf(h) !== undefined));
+        uuid !== undefined && (named !== undefined || holders.some(notTheBlocks));
       return {
         id: null,
         hasCreds: true,
@@ -5395,8 +5423,7 @@ export class SwitchEngine {
     }
     if (holders.length === 1) {
       const owner = holders[0]!;
-      const contradicted =
-        uuid !== undefined && (named !== undefined || uuidOf(owner) !== undefined);
+      const contradicted = uuid !== undefined && (named !== undefined || notTheBlocks(owner));
       if (!contradicted) return { id: owner, hasCreds: true, refreshPrint };
       return {
         id: owner,
@@ -5406,7 +5433,9 @@ export class SwitchEngine {
       };
     }
     if (named !== undefined) return { id: named.id, hasCreds: true, refreshPrint };
-    if (uuid !== undefined) return { id: null, hasCreds: true, refreshPrint, foreignUuid: uuid };
+    if (uuid !== undefined && loginsMatching(allRows, oauth).length === 0) {
+      return { id: null, hasCreds: true, refreshPrint, foreignUuid: uuid };
+    }
     // Credentials with no identity block name nobody we can attribute — not a violation we can act on.
     return { id: null, hasCreds: true, refreshPrint };
   }
@@ -7140,11 +7169,10 @@ export class SwitchEngine {
     if (liveUuid === undefined) return registryId;
     // Only this slot's candidates are recognized in it: a rule slot recognizes any stored account, global
     // against the shared pool. A uuid that matches no candidate is a login this slot never owned.
-    const matches = candidates.filter((a) => a.accountUuid === liveUuid);
-    if (matches.some((m) => m.id === registryId)) return registryId;
+    if (loginsMatching(candidates, live).some((m) => m.id === registryId)) return registryId;
     if (registryId !== null && (await this.liveTokenBelongsTo(registryId, rt.credStore)))
       return registryId;
-    return matches[0]?.id ?? null;
+    return findLogin(candidates, live)?.id ?? null;
   }
 
   /**
@@ -7388,13 +7416,19 @@ export class SwitchEngine {
         const oauthAccount = await this.configDirStore(configDir).readOauthAccount();
 
         // Attribution guard — see reloginFromConfigDir for why a mismatch is fatal, not a warning.
-        if (
-          existing.accountUuid !== undefined &&
-          oauthAccount?.accountUuid !== undefined &&
-          existing.accountUuid !== oauthAccount.accountUuid
-        ) {
+        const organization =
+          oauthAccount === undefined
+            ? undefined
+            : organizationRefusal(existing, oauthAccount, await this.vault.listAllAccounts());
+        if (organization !== undefined) {
           throw new RefreshError(
-            `the captured login is a different account (${oauthAccount.emailAddress ?? oauthAccount.accountUuid}) ` +
+            `the captured login ${organization} - re-login must use the SAME account to keep its usage history intact`,
+            'relogin_identity_mismatch',
+          );
+        }
+        if (oauthAccount !== undefined && isOtherLogin(existing, oauthAccount)) {
+          throw new RefreshError(
+            `the captured login is a different account (${oauthAccount.emailAddress ?? String(oauthAccount.accountUuid)}) ` +
               `than "${existing.label}" - re-login must use the SAME account to keep its usage history intact`,
             'relogin_identity_mismatch',
           );
@@ -7570,7 +7604,11 @@ export class SwitchEngine {
     // tokens under this id would corrupt the very history this verb exists to protect. It runs
     // before ANY write, so a refused login leaves the vault bundle, the quarantine flag and the
     // live files exactly as they were.
-    const refusal = reloginIdentityRefusal(existing, reportedIdentity);
+    const refusal = reloginIdentityRefusal(
+      existing,
+      reportedIdentity,
+      await this.vault.listAllAccounts(),
+    );
     if (refusal !== undefined) {
       throw new RefreshError(
         `the captured login ${refusal} - re-login must use the SAME account to keep its ` +
@@ -8505,7 +8543,7 @@ export class SwitchEngine {
     const prior = knownPrior ?? (await this.readPriorLive(rt, pending));
     const live = await rt.credStore.readLiveCredentials();
     const liveIdentity = await rt.credStore.readOauthAccount();
-    const targetUuid = target?.oauthAccount?.accountUuid;
+    const identityIsTargets = mayBeSameLogin(target?.oauthAccount, liveIdentity);
     const mayForward = mode === 'recover' && candidacy.ok;
     if (!candidacy.ok) {
       this.log.warn(
@@ -8541,7 +8579,7 @@ export class SwitchEngine {
       if (prior.identity !== null) {
         changed = !isDeepStrictEqual(liveIdentity, prior.identity);
         if (changed) await this.writeLiveIdentity(prior.identity, rt.credStore);
-      } else if (targetUuid !== undefined && liveIdentity?.accountUuid === targetUuid) {
+      } else if (identityIsTargets) {
         // Unrecorded prior identity, no credentials then or now: the target's block is removed.
         await rt.credStore.clearOauthAccount();
         changed = true;
@@ -8559,12 +8597,7 @@ export class SwitchEngine {
 
     // 3. In recovery, the identity names the target: the live token is the target's, rotated since.
     //    (In an undo that identity is the failed switch's own write, and proves nothing.)
-    if (
-      mode === 'recover' &&
-      target !== undefined &&
-      targetUuid !== undefined &&
-      liveIdentity?.accountUuid === targetUuid
-    ) {
+    if (mode === 'recover' && target !== undefined && identityIsTargets) {
       if (mayForward) return this.rollForward(rt, pending, candidacy.rule);
       await this.adoptRotationIfNeeded(pending.targetId, live, liveIdentity);
       return this.rollBack(rt, pending, prior, mode);
@@ -8737,8 +8770,7 @@ export class SwitchEngine {
     // would corrupt both the bundle and every usage-attribution row keyed to it. Unprovable
     // (either side missing a uuid) falls through to the token comparison, as before.
     const prevUuid = prevBundle.oauthAccount?.accountUuid;
-    const liveUuid = liveOauthAccount?.accountUuid;
-    if (prevUuid !== undefined && liveUuid !== undefined && prevUuid !== liveUuid) {
+    if (isOtherLogin(prevBundle.oauthAccount, liveOauthAccount)) {
       return { kind: 'refused', reason: 'the live login is another account', silent: true };
     }
     if (liveNow.refreshToken === prevBundle.claudeAiOauth.refreshToken) return { kind: 'none' };
@@ -8765,7 +8797,9 @@ export class SwitchEngine {
     // business re-identifying the account it saves it into; when neither side has a block the
     // write carries none rather than inventing one.
     const provenLive =
-      liveUuid !== undefined && liveUuid === prevUuid ? liveOauthAccount : undefined;
+      compareLogins(prevBundle.oauthAccount, liveOauthAccount) === 'same'
+        ? liveOauthAccount
+        : undefined;
     return { kind: 'adopt', oauthAccount: provenLive ?? prevBundle.oauthAccount };
   }
 
@@ -8822,9 +8856,9 @@ export class SwitchEngine {
     // A bundle that exists but cannot be read just now is not "none": never written over.
     if (await this.vault.hasBundle(accountId)) return undefined;
     const row = await this.vault.getAccount(accountId);
-    const liveUuid = anchorValue(liveOauthAccount?.accountUuid);
-    if (row?.accountUuid === undefined || liveOauthAccount === undefined) return undefined;
-    if (liveUuid !== row.accountUuid) return undefined;
+    if (row === undefined || liveOauthAccount === undefined) return undefined;
+    const named = findLogin(await this.vault.listAllAccounts(), liveOauthAccount);
+    if (named?.id !== accountId) return undefined;
     const others = (await this.vault.readStoredTokens())
       .holdersOf(liveNow)
       .filter((id) => id !== accountId);

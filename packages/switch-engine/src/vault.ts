@@ -51,6 +51,7 @@ import {
   type RulesPicture,
 } from './folderRules.js';
 import { sanitizeTerminalText } from './terminalSafe.js';
+import { duplicateLogins, isOtherLogin, mayBeSameLogin } from './login.js';
 import {
   buildFolderBindingSnapshot,
   readFolderBindingSnapshot,
@@ -194,14 +195,8 @@ function dedupeRows(
   const merged: DedupeReport['merged'] = [];
   const relabelled: DedupeReport['relabelled'] = [];
 
-  const byLogin = new Map<string, StoredAccount[]>();
-  for (const a of rows) {
-    if (a.accountUuid === undefined) continue;
-    byLogin.set(a.accountUuid, [...(byLogin.get(a.accountUuid) ?? []), a]);
-  }
   const removedIds = new Set<string>();
-  for (const group of byLogin.values()) {
-    if (group.length < 2) continue;
+  for (const group of duplicateLogins(rows)) {
     // The active row wins; absent one, the most recently CAPTURED (largest createdAtMs) — a capture
     // always writes fresh tokens, whereas updatedAtMs also moves on a metadata touch.
     const keep =
@@ -874,7 +869,7 @@ function validateLegacyGroups(
     throw new VaultError(`groups.json holds ${rawGroups.length} groups (max ${MAX_RULES})`);
   }
   const seenMemberIds = new Set<string>();
-  const seenAccountUuids = new Set<string>();
+  const seenLogins: StoredAccount[] = [];
   const seenFolderKeys = new Set<string>();
   const groups: LegacyGroup[] = [];
   const extras: RulesExtras = {
@@ -896,29 +891,22 @@ function validateLegacyGroups(
       );
     }
     const members: StoredAccount[] = [];
-    // Logins this group carries. A login repeated WITHIN one group is a dedupe-able duplicate, so it
-    // is accepted; one that ALSO appears in an EARLIER group is not, so the cross-group check compares
-    // against `seenAccountUuids` (prior groups only) and this set is merged in afterward.
-    const thisGroupUuids = new Set<string>();
+    // A login repeated within one group is a dedupe-able duplicate; one in an earlier group is not.
     for (let j = 0; j < g.members.length; j += 1) {
       const member = validateMember(g.members[j], `${where}.members[${j}]`);
       if (seenMemberIds.has(member.id)) {
         throw new VaultError(`account ${member.id} appears in more than one group`);
       }
       seenMemberIds.add(member.id);
-      // Rows predating metadata capture carry no accountUuid; those are keyed by id alone (nothing to
-      // compare) rather than colliding on `undefined`.
-      if (member.accountUuid !== undefined) {
-        if (seenAccountUuids.has(member.accountUuid)) {
-          throw new VaultError(
-            `account login ${member.accountUuid} appears in more than one group`,
-          );
-        }
-        thisGroupUuids.add(member.accountUuid);
+      // Rows predating metadata capture carry no accountUuid; those have nothing to compare.
+      if (seenLogins.some((seen) => mayBeSameLogin(seen, member))) {
+        throw new VaultError(
+          `account login ${String(member.accountUuid)} appears in more than one group`,
+        );
       }
       members.push(member);
     }
-    for (const uuid of thisGroupUuids) seenAccountUuids.add(uuid);
+    seenLogins.push(...members);
     const activeId = g.activeId;
     if (activeId !== null) {
       if (typeof activeId !== 'string' || !members.some((m) => m.id === activeId)) {
@@ -1135,11 +1123,9 @@ function setIfPresent(account: StoredAccount, key: IdentityKey, value: unknown):
  *  land no matter what, and turning a recoverable attribution problem into a failed refresh
  *  would lose one. */
 function identityMatches(account: StoredAccount, acct: OauthAccount, log: Logger): boolean {
-  const incoming = asString(acct.accountUuid);
-  if (incoming === undefined || account.accountUuid === undefined) return true;
-  if (account.accountUuid === incoming) return true;
+  if (!isOtherLogin(account, acct)) return true;
   log.warn(
-    { accountId: account.id, stored: account.accountUuid, refused: incoming },
+    { accountId: account.id, stored: account.accountUuid, refused: acct.accountUuid },
     'bundle write carries a different account identity; leaving the registry row unchanged',
   );
   return false;
@@ -1377,17 +1363,10 @@ export class Vault {
     // network-refresh target that would rotate the login's single-use token out from under the rule
     // slot. So a shared row whose login matches any reserved row is dropped here too.
     const reservedIds = new Set(rulesFile.reserved.map((r) => r.id));
-    const reservedUuids = new Set<string>();
-    for (const r of rulesFile.reserved) {
-      if (r.accountUuid !== undefined) reservedUuids.add(r.accountUuid);
-    }
     let needsSharedRewrite = false;
     const droppedIds = new Set<string>();
     const shared = sharedRows.filter((a) => {
-      if (
-        reservedIds.has(a.id) ||
-        (a.accountUuid !== undefined && reservedUuids.has(a.accountUuid))
-      ) {
+      if (reservedIds.has(a.id) || rulesFile.reserved.some((r) => mayBeSameLogin(r, a))) {
         needsSharedRewrite = true;
         droppedIds.add(a.id);
         return false;
@@ -2292,9 +2271,12 @@ export class Vault {
     // to poll one quota twice). The identity block names the login; when it names a row that
     // is already here, that row is the one to refresh, never a second copy. A block that names
     // no login (or not as text) leaves the stated one to decide.
-    const blockUuid = bundle.oauthAccount?.accountUuid;
-    const uuid = typeof blockUuid === 'string' ? blockUuid : opts.identity?.accountUuid;
-    const stored = uuid !== undefined ? allRows.find((a) => a.accountUuid === uuid) : undefined;
+    const block = bundle.oauthAccount;
+    const login = {
+      accountUuid: asString(block?.accountUuid) ?? opts.identity?.accountUuid,
+      organizationUuid: asString(block?.organizationUuid) ?? opts.identity?.organizationUuid,
+    };
+    const stored = allRows.find((a) => mayBeSameLogin(a, login));
     if (stored) {
       throw new VaultError(
         `this login is account ${stored.id} ("${stored.label}"), which is already stored; run ` +
@@ -2358,8 +2340,7 @@ export class Vault {
     const allRows = allRowsOf(st);
     assertLabelFree(allRows, next, undefined);
     const id = this.newAccountId(allRows, opts.id);
-    const uuid = identity.accountUuid;
-    const stored = uuid !== undefined ? allRows.find((a) => a.accountUuid === uuid) : undefined;
+    const stored = allRows.find((a) => mayBeSameLogin(a, identity));
     if (stored) {
       throw new VaultError(
         `this login is account ${stored.id} ("${stored.label}"), which is already stored`,

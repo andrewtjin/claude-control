@@ -20,7 +20,12 @@ import {
   MAX_RULE_ACCOUNTS,
   MAX_RULE_ALIASES,
   MAX_RULE_FOLDERS,
+  duplicateLogins,
+  holdsAccountInTwoOrganizations,
+  isOtherLogin,
+  loginsMatching,
   sanitizeTerminalText,
+  type LoginRef,
   type AccountPlanFacts,
   type AccountView,
   type ClaudeOauth,
@@ -31,7 +36,7 @@ import {
 import { ExportFileError } from './exportEnvelope.js';
 import { findDaemonEnvSetting, type DaemonFileConfig } from './settings.js';
 
-/** One account as it travels. Members of rules point at it by `accountUuid ?? label`. */
+// One account as it travels; rule members name it by `memberRef`.
 export interface ExportedAccount {
   label: string;
   /** The account's id on the machine it was exported from. The import stores it under the same
@@ -58,8 +63,7 @@ export interface ExportedAliasScope {
   alias: string;
 }
 
-/** One rule as it travels: its scopes and its members, each member as `accountUuid ?? label` of an
- *  exported account. */
+// One rule as it travels: its scopes, and its members as the `memberRef` of exported accounts.
 export interface ExportedRule {
   label: string;
   /** The rule's identity across machines: its origin, or for a rule made by hand, its id (see
@@ -103,10 +107,26 @@ export interface ExportSource {
   platform: NodeJS.Platform;
 }
 
-/** How a rule member is named in the file: its login when known (stable across machines), else
- *  its label. */
-export function memberRef(account: Pick<AccountView, 'accountUuid' | 'label'>): string {
-  return account.accountUuid ?? account.label;
+// A member's login when known (stable across machines), else its label; see memberLogin.
+function memberRef(
+  account: Pick<AccountView, 'accountUuid' | 'organizationUuid' | 'label'>,
+  all: readonly Pick<AccountView, 'accountUuid' | 'organizationUuid'>[],
+): string {
+  if (account.accountUuid === undefined) return account.label;
+  if (!holdsAccountInTwoOrganizations(loginsMatching(all, { accountUuid: account.accountUuid }))) {
+    return account.accountUuid;
+  }
+  return account.organizationUuid === undefined
+    ? account.label
+    : `${account.accountUuid}/${account.organizationUuid}`;
+}
+
+// `<account>` alone, or `<account>/<organization>` when the file holds that account twice.
+export function memberLogin(ref: string): LoginRef {
+  const slash = ref.indexOf('/');
+  return slash < 0
+    ? { accountUuid: ref }
+    : { accountUuid: ref.slice(0, slash), organizationUuid: ref.slice(slash + 1) };
 }
 
 /**
@@ -120,9 +140,8 @@ export function memberRef(account: Pick<AccountView, 'accountUuid' | 'label'>): 
  */
 export function buildExportPayload(source: ExportSource): ExportPayload {
   const selected = new Set(source.accounts.map((a) => a.id));
-  const refById = new Map(
-    [...source.allAccounts, ...source.accounts].map((a) => [a.id, memberRef(a)]),
-  );
+  const everyAccount = [...source.allAccounts, ...source.accounts];
+  const refById = new Map(everyAccount.map((a) => [a.id, memberRef(a, everyAccount)]));
   const accounts: ExportedAccount[] = source.accounts.map((a) => {
     const bundle = source.bundles.get(a.id);
     const plan = bundle === undefined ? planFacts(a) : undefined;
@@ -183,10 +202,21 @@ function planFacts(account: AccountPlanFacts): AccountPlanFacts | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** The login an entry belongs to: the uuid recorded with it, else the one its tokens name. */
-export function loginOf(entry: ExportedAccount): string | undefined {
-  const fromBundle = entry.bundle?.oauthAccount?.accountUuid;
-  return entry.accountUuid ?? (typeof fromBundle === 'string' ? fromBundle : undefined);
+// The ids recorded with the entry, else the ones its tokens name.
+export function loginOf(entry: ExportedAccount): {
+  accountUuid?: string;
+  organizationUuid?: string;
+} {
+  const block = entry.bundle?.oauthAccount;
+  const accountUuid =
+    entry.accountUuid ?? (typeof block?.accountUuid === 'string' ? block.accountUuid : undefined);
+  const organizationUuid =
+    entry.organizationUuid ??
+    (typeof block?.organizationUuid === 'string' ? block.organizationUuid : undefined);
+  return {
+    ...(accountUuid !== undefined ? { accountUuid } : {}),
+    ...(organizationUuid !== undefined ? { organizationUuid } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -407,7 +437,7 @@ function parseAccount(value: unknown, i: number): ExportedAccount {
       const bundleEmail = bundle.oauthAccount.emailAddress;
       const otherLogin =
         accountUuid !== undefined && typeof bundleUuid === 'string'
-          ? bundleUuid !== accountUuid
+          ? isOtherLogin({ accountUuid, organizationUuid }, bundle.oauthAccount)
           : accountUuid === undefined &&
             typeof bundleUuid !== 'string' &&
             emailAddress !== undefined &&
@@ -494,18 +524,15 @@ export function parseExportPayload(text: string): ExportPayload {
   if (!PLATFORMS.has(platformText)) bad('platform is not one a cctl build runs on');
   const platform = platformText as NodeJS.Platform;
   const accounts = arr(o['accounts'], 'accounts', PAYLOAD_LIMITS.accounts).map(parseAccount);
-  const seen = new Set<string>();
   const ids = new Set<string>();
   for (const a of accounts) {
     if (a.id !== undefined) {
       if (ids.has(a.id)) bad(`the account id ${a.id} is listed twice`);
       ids.add(a.id);
     }
-    const login = loginOf(a);
-    if (login === undefined) continue;
-    if (seen.has(login)) bad(`the login ${sanitizeTerminalText(login)} is listed twice`);
-    seen.add(login);
   }
+  const twice = duplicateLogins(accounts.map(loginOf))[0]?.[0]?.accountUuid;
+  if (twice !== undefined) bad(`the login ${sanitizeTerminalText(twice)} is listed twice`);
   const rules = arr(o['rules'], 'rules', PAYLOAD_LIMITS.rules).map(parseRule);
   // One rule per identity: two would both be the rule an earlier import made here.
   const origins = new Set<string>();
