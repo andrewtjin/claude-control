@@ -2803,7 +2803,24 @@ export class Vault {
    * an error, and — being a registry read-modify-write — the credential lock MUST be held.
    */
   async syncMetadata(id: string, bundle: CredentialBundle): Promise<boolean> {
-    return this.applyMetadata(id, bundle);
+    const st = await this.loadState();
+    const found = findRowIn(st, id);
+    if (!found) return false;
+    const before = allRowsOf(st).map((r) => ({
+      accountUuid: r.accountUuid,
+      organizationUuid: r.organizationUuid,
+    }));
+    const hadOrganization = found.row.organizationUuid !== undefined;
+    if (!applyBundleMetadata(found.row, bundle, this.log)) return false;
+    found.row.updatedAtMs = this.clock();
+    if (found.reserved) await this.saveRules(st);
+    else await this.saveShared(st);
+    await this.notifyPairChange(
+      before,
+      allRowsOf(st),
+      !hadOrganization && found.row.organizationUuid !== undefined,
+    );
+    return true;
   }
 
   // A fresh sign-in spends nothing stored, so a re-login may be refused where a bundle write may not.
@@ -2818,38 +2835,6 @@ export class Vault {
       rows,
       rows.map((r) => (r.id === id ? next : r)),
     );
-  }
-
-  // Every change a bundle makes to a row's identity passes here; tokens never wait on the pair check.
-  private async applyMetadata(id: string, bundle: CredentialBundle): Promise<boolean> {
-    const st = await this.loadState();
-    const found = findRowIn(st, id);
-    if (!found) return false;
-    const rows = allRowsOf(st);
-    const next = { ...found.row };
-    applyBundleMetadata(next, bundle, noopLogger);
-    const withheld =
-      bundle.oauthAccount !== undefined &&
-      (await this.pairObjection(
-        rows,
-        rows.map((r) => (r.id === id ? next : r)),
-      )) !== undefined;
-    const applied = withheld ? { claudeAiOauth: bundle.claudeAiOauth } : bundle;
-    const before = rows.map((r) => ({
-      accountUuid: r.accountUuid,
-      organizationUuid: r.organizationUuid,
-    }));
-    const hadOrganization = found.row.organizationUuid !== undefined;
-    if (!applyBundleMetadata(found.row, applied, this.log)) return false;
-    found.row.updatedAtMs = this.clock();
-    if (found.reserved) await this.saveRules(st);
-    else await this.saveShared(st);
-    await this.notifyPairChange(
-      before,
-      rows,
-      !hadOrganization && found.row.organizationUuid !== undefined,
-    );
-    return true;
   }
 
   /**
