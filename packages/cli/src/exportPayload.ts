@@ -122,7 +122,7 @@ function memberRef(
     : `${account.accountUuid}/${account.organizationUuid}`;
 }
 
-// `<account>` alone, or `<account>/<organization>` when the file holds that account twice.
+// `<account>/<organization>` when the exporting machine holds the account twice, else `<account>`.
 export function memberLogin(ref: string): LoginRef {
   const slash = ref.indexOf('/');
   return slash < 0

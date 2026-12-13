@@ -572,6 +572,21 @@ describe('one account in two organizations', () => {
     expect(p.rules[0]!.include).toEqual(['standby']);
   });
 
+  it('qualifies the member when only one login of the pair is exported', () => {
+    const p = buildExportPayload({
+      accounts: [orgWork],
+      bundles: new Map(),
+      rules: [rule('r1', { folders: ['/p'], include: ['id-work'] })],
+      allAccounts: [orgWork, orgPersonal],
+      config: undefined,
+      nowMs: 42,
+      cctlVersion: '1.1.0',
+      platform: 'linux',
+    });
+    expect(p.accounts.map((a) => a.label)).toEqual(['work']);
+    expect(p.rules[0]!.include).toEqual(['uuid-me/org-a']);
+  });
+
   it('reads the pair back as two accounts', () => {
     const p = pairPayload();
     expect(parseExportPayload(JSON.stringify(p))).toEqual(p);
