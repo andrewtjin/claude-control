@@ -149,6 +149,9 @@ export function olderDaemonScopeReason(
  *  it is no risk, whatever this build's own version is. */
 export const PARALLEL_SESSIONS_SINCE = '1.1.0';
 
+// Must name the first published release that ships tag 5; until then that release is assumed 1.1.0.
+export const TWO_ORGANIZATIONS_SINCE = '1.1.0';
+
 /** Where the cctl installs that could next touch this vault are, and what version each is. */
 export interface InstallLookup {
   /** The `cctl` a shell runs (the first on PATH), or undefined when none is there. */
@@ -199,7 +202,8 @@ export function olderInstallReason(
     'that install first (npm i -g @andrewtjin/cctl)';
   const version = (path: string): string | undefined => {
     const v = lookup.versionOf(path);
-    return olderThan(v, PARALLEL_SESSIONS_SINCE) ? v!.replace(/^v/, '') : undefined;
+    const since = kind === 'lease' ? PARALLEL_SESSIONS_SINCE : TWO_ORGANIZATIONS_SINCE;
+    return olderThan(v, since) ? v!.replace(/^v/, '') : undefined;
   };
   const onPath = lookup.onPath();
   const pathOld = onPath === undefined ? undefined : version(onPath);
