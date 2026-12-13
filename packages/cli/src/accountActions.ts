@@ -523,7 +523,6 @@ export interface AddOutcome {
   account: StoredAccount;
   fresh: boolean;
   message: string;
-  // Printed by the command after `message`; the full-screen view shows `message` alone.
   note?: string;
 }
 
