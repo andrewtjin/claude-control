@@ -172,6 +172,10 @@ function assertLabelFree(rows: StoredAccount[], label: string, exceptId: string 
   }
 }
 
+export const OTHER_ORGANIZATION_REMEDY =
+  "to add the same account's login in another organization, choose that organization on the " +
+  'sign-in page';
+
 // A login naming an organization its row lacks may be another; a relogin of the row tells.
 function storedLoginOf(
   rows: readonly StoredAccount[],
@@ -2307,8 +2311,7 @@ export class Vault {
       throw new VaultError(
         `this login is account ${row.id} ("${row.label}"), which is already stored${clause}; run ` +
           `\`cctl accounts relogin ${shellQuoteArg(row.label, this.platform)}\` to refresh it ` +
-          "instead of adding a duplicate; to add the same account's login in another " +
-          'organization, choose that organization on the sign-in page',
+          `instead of adding a duplicate; ${OTHER_ORGANIZATION_REMEDY}`,
         { code: 'login_stored' },
       );
     }
@@ -2370,7 +2373,7 @@ export class Vault {
     const stored = storedLoginOf(allRows, identity);
     if (stored) {
       throw new VaultError(
-        `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored${stored.clause}`,
+        `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored${stored.clause}; ${OTHER_ORGANIZATION_REMEDY}`,
       );
     }
     const now = this.clock();

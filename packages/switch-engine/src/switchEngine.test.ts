@@ -215,6 +215,23 @@ describe('captureCurrentLogin', () => {
   });
 });
 
+describe('a plain add of a login already stored', () => {
+  it('names the switch, and how to add the account in another organization', async () => {
+    const h = await harness();
+    const a = bundleFor('A', NOW + HOUR);
+    await h.credStore.writeLiveCredentials(a.claudeAiOauth);
+    await h.credStore.writeOauthAccount(a.oauthAccount!);
+    await h.engine.captureCurrentLogin('work');
+    await expect(h.engine.captureCurrentLogin('again')).rejects.toMatchObject({
+      code: 'login_stored',
+      message: expect.stringContaining(
+        "instead of adding it again; to add the same account's login in another organization, " +
+          'choose that organization on the sign-in page',
+      ) as unknown,
+    });
+  });
+});
+
 describe('captureFromConfigDir', () => {
   it('vaults a transient-dir login without touching the live login or active id', async () => {
     const h = await harness();

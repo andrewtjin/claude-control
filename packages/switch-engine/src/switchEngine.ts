@@ -188,6 +188,7 @@ import {
   MAX_RESERVED_ACCOUNTS,
   MAX_RULES,
   needsMetadataBackfill,
+  OTHER_ORGANIZATION_REMEDY,
   Vault,
   type DedupeReport,
   type RegistryPicture,
@@ -7277,7 +7278,8 @@ export class SwitchEngine {
         const row = await this.vault.getAccount(holder);
         throw new VaultError(
           `this login is account ${holder} ("${row?.label ?? holder}"), which is already stored; ` +
-            `switch to it with \`cctl switch ${row?.label ?? holder}\` instead of adding it again`,
+            `switch to it with \`cctl switch ${row?.label ?? holder}\` instead of adding it again; ` +
+            OTHER_ORGANIZATION_REMEDY,
           { code: 'login_stored' },
         );
       }

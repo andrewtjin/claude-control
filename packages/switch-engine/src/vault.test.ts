@@ -800,6 +800,21 @@ describe('one name, one login: addAccount refusals', () => {
     ).rejects.toThrow('which is already stored');
     expect((await v.listAccounts()).map((a) => a.label)).toEqual(['work', 'personal']);
   });
+
+  it('says how to add a pending account of another organization when refusing one', async () => {
+    const v = await vault();
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    await expect(
+      v.addPendingAccount(
+        'again',
+        { accountUuid: 'uuid-me', organizationUuid: 'org-a' },
+        'waiting',
+      ),
+    ).rejects.toThrow(
+      "which is already stored; to add the same account's login in another organization, " +
+        'choose that organization on the sign-in page',
+    );
+  });
 });
 
 function orgBundle(access: string, organization: string | undefined): CredentialBundle {
