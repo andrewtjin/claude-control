@@ -33,6 +33,7 @@
 // never appears in error messages.
 
 import {
+  contradictsLogin,
   isOtherLogin,
   isOverloadCode,
   LockTimeoutError,
@@ -163,7 +164,7 @@ export function createPollTokenGetter(
   ): Promise<string | undefined> => {
     const bundle = await options.vault.readBundle(accountId);
     // Both sides must exist to compare — an uncaptured identity is unverifiable, not guilty.
-    if (identity !== undefined && isOtherLogin(bundle.oauthAccount, row)) {
+    if (identity !== undefined && contradictsLogin(bundle.oauthAccount, row)) {
       const reason = `vault bundle identity mismatch (bundle ${describeLogin(bundle.oauthAccount, row)} != registry ${describeLogin(row, bundle.oauthAccount)})`;
       await identity.quarantine(accountId, reason);
       throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
@@ -211,7 +212,7 @@ export function createPollTokenGetter(
       accountUuid: profile?.account?.uuid,
       organizationUuid: profile?.organization?.uuid,
     };
-    if (!isOtherLogin(live, row)) return token; // drift or match
+    if (!contradictsLogin(live, row)) return token; // drift or match
     const reason = `token ownership mismatch (profile account ${describeLogin(live, row)} != registry ${describeLogin(row, live)})`;
     await identity.quarantine(accountId, reason);
     throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
@@ -237,7 +238,7 @@ export function createPollTokenGetter(
     const slotLive = await options.engine.liveSlotToken(accountId).catch(() => undefined);
     if (slotLive !== undefined) {
       // Local identity check: the slot's own identity block must name the account it is filed under.
-      if (identity !== undefined && isOtherLogin(slotLive, row)) {
+      if (identity !== undefined && contradictsLogin(slotLive, row)) {
         const reason = `slot identity mismatch (slot ${describeLogin(slotLive, row)} != registry ${describeLogin(row, slotLive)})`;
         await identity.quarantine(accountId, reason);
         throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);

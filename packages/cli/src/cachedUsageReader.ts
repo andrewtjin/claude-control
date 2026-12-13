@@ -10,7 +10,7 @@
 // owner mismatch this reader returns `undefined` (= "no cache for this account").
 
 import { readFile } from 'node:fs/promises';
-import { isOtherLogin, loginsMatching, type Vault } from '@claude-control/switch-engine';
+import { contradictsLogin, loginsMatching, type Vault } from '@claude-control/switch-engine';
 
 export interface CachedUsageReaderOptions {
   /** Peek-only vault reads: who is active, and each account's captured `accountUuid`. */
@@ -59,7 +59,7 @@ export function createCachedUsageReader(
     // serving it preserves behavior for legacy setups instead of blinding them.
     const account = await options.vault.getAccount(accountId);
     if (isRecord(cache) && typeof cache['accountUuid'] === 'string') {
-      if (isOtherLogin(account, { accountUuid: cache['accountUuid'] })) return undefined;
+      if (contradictsLogin(account, { accountUuid: cache['accountUuid'] })) return undefined;
     }
     // Another login of this account stamps the cache with the same accountUuid; only its age tells.
     const sameAccount =

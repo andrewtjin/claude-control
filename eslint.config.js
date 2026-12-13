@@ -45,6 +45,7 @@ const loginIdReads = {
       while (
         LOOKED_THROUGH.has(at.type) ||
         (at.type === 'LogicalExpression' && (at.operator === '??' || at.operator === '||')) ||
+        (at.type === 'ConditionalExpression' && at.test !== node) ||
         (at.type === 'CallExpression' &&
           at.callee.type === 'Identifier' &&
           at.callee.name === 'nonEmptyText')

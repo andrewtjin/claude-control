@@ -48,6 +48,7 @@ import { LOCK_STALE_MS, acquireLock, yieldLock, type Lock, type LockOptions } fr
 import { noopLogger, type Logger } from './logger.js';
 import {
   compareLogins,
+  contradictsLogin,
   findLogin,
   isOtherLogin,
   loginsMatching,
@@ -1187,10 +1188,10 @@ function reloginIdentityRefusal(
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(reported[key]);
 
   const claimedUuid = claimed('accountUuid');
-  if (existing.accountUuid !== undefined && claimedUuid !== undefined) {
-    if (!isOtherLogin(existing, reported)) return undefined;
-    return `is a different account (${claimed('emailAddress') ?? claimedUuid}) than "${existing.label}"`;
+  if (contradictsLogin(existing, reported)) {
+    return `is a different account (${claimed('emailAddress') ?? claimedUuid ?? 'an empty account id'}) than "${existing.label}"`;
   }
+  if (existing.accountUuid !== undefined && claimedUuid !== undefined) return undefined;
 
   // Unproven from here: one side or the other has no uuid, so the remaining anchors carry the
   // whole check.
@@ -5447,11 +5448,13 @@ export class SwitchEngine {
     if (!live) return { id: null, hasCreds: false };
     const refreshPrint = tokenPrints(live).refresh;
     const oauth = await credStore.readOauthAccount().catch(() => undefined);
-    const liveLogin = { accountUuid: nonEmptyText(oauth?.accountUuid) };
+    const liveLogin = {
+      accountUuid: typeof oauth?.accountUuid === 'string' ? oauth.accountUuid : undefined,
+    };
     const named = findLogin(allRows, oauth);
     const holders = stored.holdersOf(live);
     const notTheBlocks = (id: string): boolean =>
-      isOtherLogin(
+      contradictsLogin(
         allRows.find((r) => r.id === id),
         oauth,
       );
@@ -7479,7 +7482,7 @@ export class SwitchEngine {
         // Attribution guard — see reloginFromConfigDir for why a mismatch is fatal, not a warning.
         const refusal =
           organizationRefusal(existing, oauthAccount, await this.vault.listAllAccounts()) ??
-          (isOtherLogin(existing, oauthAccount)
+          (contradictsLogin(existing, oauthAccount)
             ? // eslint-disable-next-line local/login-id-reads -- named in the refusal
               `is a different account (${oauthAccount?.emailAddress ?? String(oauthAccount?.accountUuid)}) than "${existing.label}"`
             : undefined);
@@ -8843,7 +8846,7 @@ export class SwitchEngine {
     const proven = sibling
       ? compareLogins(prevLogin, liveOauthAccount) === 'same'
       : mayBeSameLogin(prevLogin, liveOauthAccount);
-    if (isOtherLogin(prevLogin, liveOauthAccount)) {
+    if (contradictsLogin(prevLogin, liveOauthAccount)) {
       return { kind: 'refused', reason: 'the live login is another account', silent: true };
     }
     if (sibling && !proven) {

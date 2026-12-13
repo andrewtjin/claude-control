@@ -682,6 +682,16 @@ describe('createPollTokenGetter: one account in two organizations', () => {
     expect(quarantined.map((q) => q.id)).toEqual(['a1']);
   });
 
+  it('quarantines a bundle whose block names an empty account id', async () => {
+    const empty: CredentialBundle = {
+      claudeAiOauth: { accessToken: 'tok', refreshToken: 'r-tok', expiresAt: 10 * HOUR },
+      oauthAccount: { accountUuid: '' },
+    };
+    const { getToken, quarantined } = getter(empty, profileIn('org-a'));
+    await expect(getToken('a1')).rejects.toThrow(/identity mismatch.*quarantined/);
+    expect(quarantined.map((q) => q.id)).toEqual(['a1']);
+  });
+
   it('hands out the token of the same organization on every path', async () => {
     const vaultPath = getter(inOrg('org-a'), profileIn('org-a'));
     expect(await vaultPath.getToken('a1')).toBe('tok');

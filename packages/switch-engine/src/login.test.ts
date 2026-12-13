@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   compareLogins,
   duplicateLogins,
+  contradictsLogin,
   findLogin,
   holdsAccountInTwoOrganizations,
   isOtherLogin,
@@ -143,5 +144,16 @@ describe('login comparison with organizations', () => {
       ]),
     ).toBe(false);
     expect(holdsAccountInTwoOrganizations([])).toBe(false);
+  });
+});
+
+describe('an empty account id beside a real one', () => {
+  it('names another login, while a missing one proves nothing', () => {
+    expect(contradictsLogin({ accountUuid: '' }, { accountUuid: 'acct-1' })).toBe(true);
+    expect(contradictsLogin({ accountUuid: 'acct-1' }, { accountUuid: '' })).toBe(true);
+    expect(contradictsLogin({}, { accountUuid: 'acct-1' })).toBe(false);
+    expect(contradictsLogin({ accountUuid: '' }, { accountUuid: '' })).toBe(false);
+    expect(contradictsLogin({ accountUuid: 'acct-1' }, { accountUuid: 'acct-2' })).toBe(true);
+    expect(contradictsLogin({ accountUuid: 'acct-1' }, { accountUuid: 'acct-1' })).toBe(false);
   });
 });

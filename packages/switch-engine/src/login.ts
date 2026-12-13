@@ -27,6 +27,16 @@ export function isOtherLogin(a: LoginRef | undefined, b: LoginRef | undefined): 
   return compareLogins(a, b) === 'different';
 }
 
+// An empty account id is still a claim: beside a real one it names another login, as raw ids did.
+export function contradictsLogin(a: LoginRef | undefined, b: LoginRef | undefined): boolean {
+  if (isOtherLogin(a, b)) return true;
+  const empty = (ref: LoginRef | undefined): boolean =>
+    typeof ref?.accountUuid === 'string' && nonEmptyText(ref.accountUuid) === undefined;
+  const named = (ref: LoginRef | undefined): boolean =>
+    nonEmptyText(ref?.accountUuid) !== undefined;
+  return (empty(a) && named(b)) || (named(a) && empty(b));
+}
+
 export function mayBeSameLogin(a: LoginRef | undefined, b: LoginRef | undefined): boolean {
   const match = compareLogins(a, b);
   return match === 'same' || match === 'likely';

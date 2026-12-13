@@ -51,6 +51,14 @@ describe('createCachedUsageReader', () => {
     await expect(read('acct-1')).resolves.toBeUndefined();
   });
 
+  it('refuses a cache stamped with an empty account id', async () => {
+    const read = readerWith(
+      { cachedUsageUtilization: { ...cache, accountUuid: '' } },
+      fakeVault('acct-1', 'uuid-A'),
+    );
+    await expect(read('acct-1')).resolves.toBeUndefined();
+  });
+
   it('serves an UNPROVABLE mismatch: cache without accountUuid, or vault without one', async () => {
     const unstamped = { limits: [{ kind: 'session', percent: 3 }] };
     const noCacheUuid = readerWith(

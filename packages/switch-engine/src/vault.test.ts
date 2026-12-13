@@ -906,6 +906,16 @@ describe('a bundle write whose identity block carries an empty id', () => {
     expect((await v.getAccount(work.id))?.accountUuid).toBe('uuid-me');
   });
 
+  it('applies nothing of a block naming an empty account id and another address', async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: { accountUuid: '', emailAddress: 'someone-else@example.com' },
+    });
+    expect((await v.getAccount(work.id))?.emailAddress).toBe('me@example.com');
+  });
+
   it('leaves the organization of one row of a pair alone, so the pair and its tag survive', async () => {
     const { v, registryPath } = await vaultAt();
     const rulesPath = join(registryPath, '..', 'groups.json');

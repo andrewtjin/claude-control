@@ -188,6 +188,7 @@ export {
 export { resolveAccountRef, type ResolveResult } from './resolveAccount.js';
 export {
   compareLogins,
+  contradictsLogin,
   duplicateLogins,
   findLogin,
   holdsAccountInTwoOrganizations,

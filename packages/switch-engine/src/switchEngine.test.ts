@@ -2103,6 +2103,16 @@ describe('re-login of one account held in two organizations', () => {
     expect(message).toContain('did not say which organization');
   });
 
+  it("refuses a code exchange naming an empty account id beside the row's own email", async () => {
+    const h = await harness(undefined, reportedLogin());
+    const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+    reported = { accountUuid: '', emailAddress: 'me@example.com' };
+    await refusedUnchanged(
+      h,
+      h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' }),
+    );
+  });
+
   it('refuses a code exchange naming an empty account id and another email', async () => {
     const h = await harness(undefined, reportedLogin());
     const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));

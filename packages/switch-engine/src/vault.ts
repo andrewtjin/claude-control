@@ -52,10 +52,10 @@ import {
 } from './folderRules.js';
 import { sanitizeTerminalText } from './terminalSafe.js';
 import {
+  contradictsLogin,
   duplicateLogins,
   findLogin,
   holdsAccountInTwoOrganizations,
-  isOtherLogin,
   loginsMatching,
   mayBeSameLogin,
   nonEmptyText,
@@ -1141,7 +1141,7 @@ function setIfPresent(account: StoredAccount, key: IdentityKey, block: OauthAcco
 
 // Logged, never thrown: the guards compare bundles against this row, and a rotated token must land.
 function identityMatches(account: StoredAccount, acct: OauthAccount, log: Logger): boolean {
-  if (!isOtherLogin(account, acct)) return true;
+  if (!contradictsLogin(account, acct)) return true;
   log.warn(
     // eslint-disable-next-line local/login-id-reads -- logged for the operator
     { accountId: account.id, stored: account.accountUuid, refused: acct.accountUuid },
