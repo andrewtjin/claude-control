@@ -1138,7 +1138,7 @@ describe('planImport: one account in two organizations', () => {
         ],
       }),
     );
-    expect(plan.accounts.map((s) => [s.kind, s.kind === 'add' ? s.label : s.existing.id])).toEqual([
+    expect(plan.accounts.map((s) => [s.kind, s.kind === 'skip' ? s.existing.id : s.kind])).toEqual([
       ['skip', ID2],
       ['skip', ID1],
     ]);

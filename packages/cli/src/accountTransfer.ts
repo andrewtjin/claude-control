@@ -805,9 +805,13 @@ async function importAccounts(
   let tokensArrived = false;
   for (const step of plan.accounts) {
     const entry = payload.accounts[step.entry]!;
-    const name = safe(step.kind === 'add' ? step.label : step.existing.label);
+    const name = safe(
+      step.kind === 'add' || step.kind === 'unplaced' ? step.label : step.existing.label,
+    );
     try {
-      if (step.kind === 'skip') {
+      if (step.kind === 'unplaced') {
+        report(`${name}: ${safe(step.reason)} - left out`, true);
+      } else if (step.kind === 'skip') {
         localIds.set(step.entry, step.existing.id);
         report(`${name}: ${safe(step.reason)} - left as it is`, true);
       } else if (step.kind === 'replace') {
