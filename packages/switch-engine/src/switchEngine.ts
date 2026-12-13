@@ -1128,24 +1128,20 @@ function otherLoginOfAccount(
 // Why a login of `existing`'s own account is still not `existing`'s, as a refusal clause.
 function organizationRefusal(
   existing: StoredAccount,
-  reported: OauthAccount,
+  reported: OauthAccount | undefined,
   rows: readonly StoredAccount[],
 ): string | undefined {
   const step = `choose the organization "${existing.label}" was added in on the sign-in page's "Select organization" step`;
   const match = compareLogins(existing, reported);
-  if (match === 'different' && !isOtherLogin(existing, { accountUuid: reported.accountUuid })) {
+  if (match === 'different' && !isOtherLogin(existing, { accountUuid: reported?.accountUuid })) {
     const organization =
-      anchorValue(reported.organizationName) ?? anchorValue(reported.organizationUuid);
+      anchorValue(reported?.organizationName) ?? anchorValue(reported?.organizationUuid);
     return `is the account of "${existing.label}" signed in to another organization (${String(organization)}); ${step}`;
   }
-  if (match !== 'likely') return undefined;
-  const sibling = loginsMatching(rows, reported).find((r) => r.id !== existing.id);
+  if (match === 'same' || match === 'different') return undefined;
+  const sibling = otherLoginOfAccount(rows, existing.id, existing);
   if (sibling === undefined) return undefined;
-  const why =
-    anchorValue(reported.organizationUuid) === undefined
-      ? 'it names no organization'
-      : `"${existing.label}" records none`;
-  return `may be "${sibling.label}" instead, another login of the same account, since ${why}; ${step}`;
+  return `did not say which organization it signed in to, so it may be "${sibling.label}" instead, another login of the same account; sign in again and ${step}`;
 }
 
 /**
@@ -1162,24 +1158,20 @@ function organizationRefusal(
  *     every anchor the row does have. A silent login would otherwise be adopted by any account
  *     whose identity was never captured. A row with no identity at all has nothing to
  *     contradict and nothing to lose, so it accepts and gains one.
- *
- * A login that named NOBODY is not checked: the bundle built from it carries no identity block
- * (see {@link mergeOverStoredBundle}), so it cannot mis-attribute anything, and the next capture
- * re-establishes the block.
  */
 function reloginIdentityRefusal(
   existing: StoredAccount,
   reported: OauthAccount | undefined,
   rows: readonly StoredAccount[],
 ): string | undefined {
+  const organization = organizationRefusal(existing, reported, rows);
+  if (organization !== undefined) return organization;
   if (reported === undefined) return undefined;
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(reported[key]);
 
   const storedUuid = existing.accountUuid;
   const claimedUuid = claimed('accountUuid');
   if (storedUuid !== undefined && claimedUuid !== undefined) {
-    const organization = organizationRefusal(existing, reported, rows);
-    if (organization !== undefined) return organization;
     if (!isOtherLogin(existing, reported)) return undefined;
     return `is a different account (${claimed('emailAddress') ?? claimedUuid}) than "${existing.label}"`;
   }
@@ -7462,20 +7454,14 @@ export class SwitchEngine {
         const oauthAccount = await this.configDirStore(configDir).readOauthAccount();
 
         // Attribution guard — see reloginFromConfigDir for why a mismatch is fatal, not a warning.
-        const organization =
-          oauthAccount === undefined
-            ? undefined
-            : organizationRefusal(existing, oauthAccount, await this.vault.listAllAccounts());
-        if (organization !== undefined) {
+        const refusal = reloginIdentityRefusal(
+          existing,
+          oauthAccount,
+          await this.vault.listAllAccounts(),
+        );
+        if (refusal !== undefined) {
           throw new RefreshError(
-            `the captured login ${organization} - re-login must use the SAME account to keep its usage history intact`,
-            'relogin_identity_mismatch',
-          );
-        }
-        if (oauthAccount !== undefined && isOtherLogin(existing, oauthAccount)) {
-          throw new RefreshError(
-            `the captured login is a different account (${oauthAccount.emailAddress ?? String(oauthAccount.accountUuid)}) ` +
-              `than "${existing.label}" - re-login must use the SAME account to keep its usage history intact`,
+            `the captured login ${refusal} - re-login must use the SAME account to keep its usage history intact`,
             'relogin_identity_mismatch',
           );
         }
