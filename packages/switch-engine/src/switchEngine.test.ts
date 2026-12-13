@@ -2187,3 +2187,75 @@ describe('recovery of a switch to one login of an account held in two organizati
     });
   }
 });
+
+describe('an add that would first store one account in two organizations', () => {
+  async function gated(h: Harness, reason: string | undefined) {
+    const blocker = vi.fn(() => Promise.resolve(reason));
+    const engine = new SwitchEngine({
+      paths: h.paths,
+      protector: new InsecurePassthroughProtector(),
+      clock: () => NOW,
+      lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      pairBlocker: blocker,
+    });
+    await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+    const before = await readFile(join(h.paths.vaultDir, 'accounts.json'), 'utf8');
+    const unchanged = async () => {
+      expect(await readFile(join(h.paths.vaultDir, 'accounts.json'), 'utf8')).toBe(before);
+      expect((await readdir(h.paths.vaultDir)).includes('groups.json')).toBe(false);
+    };
+    return { engine, blocker, unchanged };
+  }
+  const OLDER =
+    'the cctl at C:/npm/cctl.cmd (v1.0.4) predates storing one account in two organizations';
+
+  it('is refused, changing nothing, for a plain add of the live login', async () => {
+    const h = await harness();
+    const { engine, unchanged } = await gated(h, OLDER);
+    await h.credStore.writeLiveCredentials(oauth('P', NOW + HOUR));
+    await h.credStore.writeOauthAccount(me('org-b'));
+    await expect(engine.captureCurrentLogin('personal')).rejects.toMatchObject({
+      code: 'pair_blocked',
+      message: `${OLDER}. Nothing was changed.`,
+    });
+    await unchanged();
+  });
+
+  it('is refused for an add captured in a throwaway dir, and for a pending add', async () => {
+    const h = await harness();
+    const { engine, unchanged } = await gated(h, OLDER);
+    const dir = join(h.paths.claudeDir, '..', 'fresh');
+    const store = new CredentialStore({
+      claudeDir: dir,
+      credentialsPath: join(dir, '.credentials.json'),
+      claudeJsonPath: join(dir, '.claude.json'),
+      vaultDir: h.paths.vaultDir,
+    });
+    await mkdir(dir, { recursive: true });
+    await store.writeLiveCredentials(oauth('P', NOW + HOUR));
+    await store.writeOauthAccount(me('org-b'));
+    await expect(engine.captureFromConfigDir('personal', dir)).rejects.toMatchObject({
+      code: 'pair_blocked',
+    });
+    await expect(
+      engine.addPendingAccount('personal', { accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+    ).rejects.toMatchObject({ code: 'pair_blocked' });
+    await unchanged();
+  });
+
+  it('goes ahead when nothing would refuse it', async () => {
+    const h = await harness();
+    const { engine, blocker } = await gated(h, undefined);
+    await engine.addAccount('personal', orgBundle('P', 'org-b'));
+    expect(blocker).toHaveBeenCalledTimes(1);
+    expect((await h.vault.listAccounts()).map((a) => a.label)).toEqual(['work', 'personal']);
+  });
+
+  it('never asks for an ordinary add', async () => {
+    const h = await harness();
+    const { engine, blocker } = await gated(h, OLDER);
+    await engine.addAccount('home', bundleFor('H', NOW + HOUR));
+    await engine.addAccount('work-again', orgBundle('W2', 'org-a')).catch(() => undefined);
+    expect(blocker).not.toHaveBeenCalled();
+  });
+});

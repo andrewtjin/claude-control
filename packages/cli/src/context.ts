@@ -8,7 +8,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createLogger, type LogSink } from '@claude-control/shared-protocol';
-import { sessionIdentities } from '@claude-control/daemon';
+import { readHeartbeat, sessionIdentities, type HeartbeatReading } from '@claude-control/daemon';
 import {
   SwitchEngine,
   defaultPaths,
@@ -18,7 +18,43 @@ import {
   type Paths,
 } from '@claude-control/switch-engine';
 import { detectPalette, type Palette } from './ansi.js';
-import { daemonConfigPath } from './settings.js';
+import {
+  olderDaemonReason,
+  olderDaemonScopeReason,
+  olderInstallReason,
+  type InstallLookup,
+} from './folderRulesSupport.js';
+import { defaultInstallLookup } from './installLookup.js';
+import {
+  daemonConfigPath,
+  daemonHeartbeatPath,
+  daemonSettingsPath,
+  readSettingsReport,
+  type SettingsReport,
+} from './settings.js';
+
+export interface PairCheckDeps {
+  lookup: InstallLookup;
+  report: () => Promise<SettingsReport | undefined>;
+  heartbeat: () => Promise<HeartbeatReading>;
+}
+
+// An older install first: when the running daemon is that install's, restarting it brings it back.
+export async function formingPairBlocker(
+  deps: PairCheckDeps = {
+    lookup: defaultInstallLookup(),
+    report: () => readSettingsReport(daemonSettingsPath()),
+    heartbeat: () => readHeartbeat(daemonHeartbeatPath()),
+  },
+): Promise<string | undefined> {
+  const install = olderInstallReason(deps.lookup, 'organizations');
+  if (install !== undefined) return sanitizeTerminalText(install);
+  const [report, heartbeat] = await Promise.all([deps.report(), deps.heartbeat()]);
+  return (
+    olderDaemonReason(report, heartbeat) ??
+    olderDaemonScopeReason('organizations', report, heartbeat)
+  );
+}
 
 /** The daemon's sqlite database — a sibling of the vault under the claude-control data dir.
  *  The CLI reads it (e.g. `cctl usage`) without needing the daemon process to be running.
@@ -100,6 +136,7 @@ export function buildEngine(
   const options: ConstructorParameters<typeof SwitchEngine>[0] = {
     paths,
     logger: adapter,
+    pairBlocker: () => formingPairBlocker(),
     // The enforcement mode baked into any guard snapshot this engine writes (see resolveBindEnforce).
     bindEnforce: resolveBindEnforce(env),
     // How the running-session scan learns a session's title and recorded folder: its transcript,

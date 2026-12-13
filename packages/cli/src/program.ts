@@ -24,6 +24,7 @@ import {
   canonicalizeFolder,
   parsePastedCode,
   resolveAccountRef,
+  holdsAccountInTwoOrganizations,
   isLeaseRule,
   leaseRuleId,
   type AccountView,
@@ -668,6 +669,9 @@ export function buildProgram(): Command {
       const folderChecks = await checkFolderRules(engine, paths, cliLeaseProbe(paths));
       const rules = await engine.listRules().catch(() => [] as FolderRule[]);
       const hasLeases = rules.some(isLeaseRule);
+      const twoOrganizations = holdsAccountInTwoOrganizations(
+        await engine.listAllAccounts().catch(() => []),
+      );
       checks.push(
         ...folderChecks,
         checkDaemonFolderRules(report, heartbeat),
@@ -682,6 +686,13 @@ export function buildProgram(): Command {
           heartbeat,
           hasLeases,
           hasLeases ? olderInstallReason() : undefined,
+        ),
+        checkDaemonScopeSupport(
+          'organizations',
+          report,
+          heartbeat,
+          twoOrganizations,
+          twoOrganizations ? olderInstallReason(undefined, 'organizations') : undefined,
         ),
         checkVersionSkew(VERSION, daemonBuild, heartbeat.state === 'alive'),
       );

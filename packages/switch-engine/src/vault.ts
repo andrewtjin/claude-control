@@ -59,6 +59,7 @@ import {
   loginsMatching,
   mayBeSameLogin,
   nonEmptyText,
+  type LoginRef,
 } from './login.js';
 import {
   buildFolderBindingSnapshot,
@@ -1316,7 +1317,19 @@ export class Vault {
     /** Selects the folder-key case rule for validating that no folder has two rules.
      *  A parameter (not a `process.platform` read) so a test can drive either rule. */
     private readonly platform: NodeJS.Platform = process.platform,
+    // Why one account may not yet be stored in a second organization here, or undefined.
+    private readonly pairBlocker?: () => Promise<string | undefined>,
   ) {}
+
+  // Asked only by an add that would first hold one account in two organizations.
+  private async refuseFormingPair(rows: readonly StoredAccount[], login: LoginRef): Promise<void> {
+    if (this.pairBlocker === undefined || holdsAccountInTwoOrganizations(rows)) return;
+    if (!holdsAccountInTwoOrganizations([...rows, login])) return;
+    const reason = await this.pairBlocker();
+    if (reason !== undefined) {
+      throw new VaultError(`${reason}. Nothing was changed.`, { code: 'pair_blocked' });
+    }
+  }
 
   // ---- registry (non-secret) ----
 
@@ -2307,6 +2320,7 @@ export class Vault {
         nonEmptyText(block?.organizationUuid) ?? nonEmptyText(opts.identity?.organizationUuid),
     };
     const stored = storedLoginOf(allRows, login);
+    if (!stored) await this.refuseFormingPair(allRows, login);
     if (stored) {
       const { row, clause } = stored;
       throw new VaultError(
@@ -2372,6 +2386,7 @@ export class Vault {
     assertLabelFree(allRows, next, undefined);
     const id = this.newAccountId(allRows, opts.id);
     const stored = storedLoginOf(allRows, identity);
+    if (!stored) await this.refuseFormingPair(allRows, identity);
     if (stored) {
       throw new VaultError(
         `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored${stored.clause}; ${OTHER_ORGANIZATION_REMEDY}`,

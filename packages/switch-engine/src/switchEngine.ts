@@ -277,6 +277,8 @@ export interface ReauthResult extends ReloginResult {
 
 export interface SwitchEngineOptions {
   paths: Paths;
+  // Asked before an add would first store one account in two organizations; a reason refuses it.
+  pairBlocker?: () => Promise<string | undefined>;
   /** Defaults to this platform's real protector (win32 DPAPI / darwin Keychain).
    *  Tests pass an insecure passthrough. */
   protector?: Protector;
@@ -1346,6 +1348,7 @@ export class SwitchEngine {
       this.clock,
       this.log,
       this.platform,
+      options.pairBlocker,
     );
     this.credStore = new CredentialStore(
       this.paths,
