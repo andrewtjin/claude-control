@@ -663,7 +663,7 @@ describe('naming the organization in a live login once a pair forms', () => {
     });
     await h.global.writeOauthAccount(me);
     const personal = await e.addAccount('personal', inOrg('P', 'org-b'));
-    expect((await h.global.readOauthAccount())?.organizationUuid).toBeUndefined();
+    expect((await h.global.readOauthAccount())?.organizationUuid).toBe('org-b');
     await h.global.writeLiveCredentials({
       accessToken: 'at-P2',
       refreshToken: 'rt-P2',

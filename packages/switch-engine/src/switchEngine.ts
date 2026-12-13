@@ -9129,8 +9129,14 @@ export class SwitchEngine {
       const rt = this.slotRuntime(slot);
       const block = await rt.credStore.readOauthAccount().catch(() => undefined);
       if (block === undefined || nonEmptyText(block.organizationUuid) !== undefined) continue;
-      const liveId = await this.activeIdIn(slot);
-      const row = rows.find((r) => r.id === liveId);
+      // Only the live token itself proves whose login it is; the registry pointer does not.
+      const live = await rt.credStore.readLiveCredentials().catch(() => undefined);
+      if (live === undefined) continue;
+      const holders = (await this.vault.readStoredTokens()).holdersOf(live);
+      if (holders.length !== 1 || !(await this.liveTokenBelongsTo(holders[0]!, rt.credStore))) {
+        continue;
+      }
+      const row = rows.find((r) => r.id === holders[0]);
       if (row?.organizationUuid === undefined || contradictsLogin(row, block)) continue;
       if (otherLoginOfAccount(rows, row.id, row) === undefined) continue;
       await this.writeLiveIdentity(block, rt.credStore, row.id);
