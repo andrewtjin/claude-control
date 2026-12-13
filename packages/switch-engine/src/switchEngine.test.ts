@@ -2591,3 +2591,54 @@ describe('rotations of a row whose bundle gives it a second organization, under 
     });
   }
 });
+
+describe("an import that keeps a row's newer tokens but would name its second organization", () => {
+  for (const check of ['objects', 'throws', 'none'] as const) {
+    it(`asks the pair check once, and ${check === 'none' ? 'imports as before' : 'is refused, changing nothing'} (check ${check})`, async () => {
+      const h = await harness();
+      let asked = 0;
+      const engine = new SwitchEngine({
+        paths: h.paths,
+        protector: new InsecurePassthroughProtector(),
+        pairBlocker: () => {
+          asked += 1;
+          if (check === 'none') return Promise.resolve(undefined);
+          return check === 'objects'
+            ? Promise.resolve('the cctl at /usr/bin/cctl (v1.0.5) predates it')
+            : Promise.reject(new Error('lookup exploded'));
+        },
+        clock: () => NOW,
+        lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      });
+      const legacy = await h.vault.addAccount('legacy', {
+        claudeAiOauth: oauth('L', NOW + 5 * HOUR),
+        oauthAccount: { emailAddress: 'me@example.com' },
+      });
+      await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+      const snapshot = async (): Promise<Record<string, string>> => {
+        const out: Record<string, string> = {};
+        for (const name of await readdir(h.paths.vaultDir, { recursive: true })) {
+          const file = String(name);
+          if (file.includes('.lock') || file === 'token-prints.json') continue;
+          const bytes = await readFile(join(h.paths.vaultDir, file)).catch(() => undefined);
+          if (bytes !== undefined) out[file] = bytes.toString('base64');
+        }
+        return out;
+      };
+      const before = await snapshot();
+      const outcome = engine.importBundle(legacy.id, {
+        claudeAiOauth: oauth('IMPORTED', NOW + HOUR),
+        oauthAccount: me('org-b'),
+      });
+      if (check === 'none') {
+        await expect(outcome).resolves.toMatchObject({ replaced: false, reason: 'stored_newer' });
+        expect((await h.vault.getAccount(legacy.id))?.organizationUuid).toBe('org-b');
+      } else {
+        await expect(outcome).rejects.toMatchObject({ code: 'pair_blocked' });
+        expect(await snapshot()).toEqual(before);
+      }
+      expect(asked).toBe(1);
+      expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('L');
+    });
+  }
+});
