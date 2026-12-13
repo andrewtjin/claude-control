@@ -50,6 +50,7 @@ import {
   compareLogins,
   contradictsLogin,
   findLogin,
+  holdsAccountInTwoOrganizations,
   isOtherLogin,
   loginsMatching,
   mayBeSameLogin,
@@ -1364,6 +1365,7 @@ export class SwitchEngine {
       this.log,
       this.platform,
       options.pairBlocker,
+      () => this.nameOrganizationsLive(),
     );
     this.credStore = new CredentialStore(
       this.paths,
@@ -9118,6 +9120,21 @@ export class SwitchEngine {
         ? { organizationUuid: row.organizationUuid }
         : {}),
     });
+  }
+  // While a pair is stored, a slot running one of its rows must name that row's organization live.
+  private async nameOrganizationsLive(): Promise<void> {
+    const rows = await this.vault.listAllAccounts();
+    if (!holdsAccountInTwoOrganizations(rows)) return;
+    for (const slot of allSlots(await this.vault.listRules())) {
+      const rt = this.slotRuntime(slot);
+      const block = await rt.credStore.readOauthAccount().catch(() => undefined);
+      if (block === undefined || nonEmptyText(block.organizationUuid) !== undefined) continue;
+      const liveId = await this.activeIdIn(slot);
+      const row = rows.find((r) => r.id === liveId);
+      if (row?.organizationUuid === undefined || contradictsLogin(row, block)) continue;
+      if (otherLoginOfAccount(rows, row.id, row) === undefined) continue;
+      await this.writeLiveIdentity(block, rt.credStore, row.id);
+    }
   }
 
   /** Clear a slot's intent and rollback snapshot together — the switch is finished either way. */

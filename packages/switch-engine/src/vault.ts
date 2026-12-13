@@ -1320,7 +1320,21 @@ export class Vault {
     private readonly platform: NodeJS.Platform = process.platform,
     // Why one account may not yet be stored in a second organization here, or undefined.
     private readonly pairBlocker?: () => Promise<string | undefined>,
+    // Told when a pair first forms, or a row of one gains its organization; never fails the write.
+    private readonly pairChanged?: () => Promise<void>,
   ) {}
+
+  private async notifyPairChange(
+    before: readonly LoginRef[],
+    after: readonly LoginRef[],
+    gainedOrganization: boolean,
+  ): Promise<void> {
+    if (this.pairChanged === undefined || !holdsAccountInTwoOrganizations(after)) return;
+    if (holdsAccountInTwoOrganizations(before) && !gainedOrganization) return;
+    await this.pairChanged().catch((err: unknown) => {
+      this.log.debug({ err }, 'could not name organizations in the live logins');
+    });
+  }
 
   // Asked only by a write that would first hold one account in two organizations.
   private async pairObjection(
@@ -2371,6 +2385,7 @@ export class Vault {
     await this.writeBundle(account.id, bundle);
     st.shared.push(account);
     await this.saveShared(st);
+    await this.notifyPairChange(allRows, allRowsOf(st), false);
     return account;
   }
 
@@ -2429,6 +2444,7 @@ export class Vault {
     };
     st.shared.push(account);
     await this.saveShared(st);
+    await this.notifyPairChange(allRows, allRowsOf(st), false);
     return account;
   }
 
@@ -2819,10 +2835,20 @@ export class Vault {
         rows.map((r) => (r.id === id ? next : r)),
       )) !== undefined;
     const applied = withheld ? { claudeAiOauth: bundle.claudeAiOauth } : bundle;
+    const before = rows.map((r) => ({
+      accountUuid: r.accountUuid,
+      organizationUuid: r.organizationUuid,
+    }));
+    const hadOrganization = found.row.organizationUuid !== undefined;
     if (!applyBundleMetadata(found.row, applied, this.log)) return false;
     found.row.updatedAtMs = this.clock();
     if (found.reserved) await this.saveRules(st);
     else await this.saveShared(st);
+    await this.notifyPairChange(
+      before,
+      rows,
+      !hadOrganization && found.row.organizationUuid !== undefined,
+    );
     return true;
   }
 
