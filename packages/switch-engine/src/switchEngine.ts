@@ -1646,10 +1646,9 @@ export class SwitchEngine {
           if (existing.accountUuid === undefined) {
             const identity = importedIdentity(existing, stored.oauthAccount, bundle.oauthAccount);
             if (identity.accountUuid !== undefined) {
-              await this.vault.writeBundle(existing.id, {
-                claudeAiOauth: stored.claudeAiOauth,
-                oauthAccount: identity,
-              });
+              const kept = { claudeAiOauth: stored.claudeAiOauth, oauthAccount: identity };
+              await this.vault.refuseReloginFormingPair(existing.id, kept);
+              await this.vault.writeBundle(existing.id, kept);
               await this.refreshSnapshotForAccountsLocked();
             }
           }
