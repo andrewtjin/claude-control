@@ -2782,7 +2782,7 @@ export class Vault {
     await atomicWriteFile(this.bundlePath(id), blob);
     onStored?.();
     this.printsByBlob.set(blobDigest(blob), tokenPrints(bundle.claudeAiOauth));
-    await this.applyMetadata(id, bundle);
+    await this.syncMetadata(id, bundle);
   }
 
   /**
