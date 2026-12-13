@@ -2349,35 +2349,76 @@ describe('a row cctl made live, beside another organization of its account', () 
 });
 
 describe('a re-login that would first store one account in two organizations', () => {
-  it('asks the pair check, and an objection keeps the tokens under the row unchanged', async () => {
-    let asked = 0;
-    const h = await harness();
-    const engine = new SwitchEngine({
-      paths: h.paths,
-      protector: new InsecurePassthroughProtector(),
-      clock: () => NOW,
-      lockOptions: { timeoutMs: 2000, pollMs: 10 },
-      exchange: () =>
-        Promise.resolve({
-          claudeAiOauth: oauth('NEW', NOW + 10 * HOUR),
-          oauthAccount: me('org-b'),
-        }),
-      pairBlocker: () => {
-        asked += 1;
-        return Promise.resolve('an older cctl would next read this vault');
-      },
+  const flows: Array<[string, (engine: SwitchEngine, h: Harness, id: string) => Promise<unknown>]> =
+    [
+      [
+        'a code exchange',
+        (engine, _h, id) => engine.reauthenticate(id, { code: 'c', state: 's', verifier: 'v' }),
+      ],
+      [
+        'a capture in a config dir',
+        async (engine, h, id) => {
+          const dir = join(h.paths.claudeDir, '..', 'relogin-pair');
+          const store = new CredentialStore({
+            claudeDir: dir,
+            credentialsPath: join(dir, '.credentials.json'),
+            claudeJsonPath: join(dir, '.claude.json'),
+            vaultDir: h.paths.vaultDir,
+          });
+          await mkdir(dir, { recursive: true });
+          await store.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+          await store.writeOauthAccount(me('org-b'));
+          return engine.reloginFromConfigDir(id, dir);
+        },
+      ],
+      [
+        'a keychain delta',
+        async (engine, h, id) => {
+          await h.credStore.writeLiveCredentials(oauth('PRIOR', NOW + HOUR));
+          const prior = await engine.readLiveOauth();
+          const dir = join(h.paths.claudeDir, '..', 'kc-pair');
+          await mkdir(dir, { recursive: true });
+          await writeFile(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: me('org-b') }));
+          await h.credStore.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+          return engine.reloginFromKeychainDelta(id, dir, prior);
+        },
+      ],
+    ];
+
+  for (const [flow, relogin] of flows) {
+    it(`${flow}: asks the pair check, and its objection refuses, changing nothing`, async () => {
+      let asked = 0;
+      const h = await harness();
+      const engine = new SwitchEngine({
+        paths: h.paths,
+        protector: new InsecurePassthroughProtector(),
+        clock: () => NOW,
+        lockOptions: { timeoutMs: 2000, pollMs: 10 },
+        exchange: () =>
+          Promise.resolve({
+            claudeAiOauth: oauth('NEW', NOW + 10 * HOUR),
+            oauthAccount: me('org-b'),
+          }),
+        pairBlocker: () => {
+          asked += 1;
+          return Promise.resolve('an older cctl would next read this vault');
+        },
+      });
+      await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+      const legacy = await h.vault.addAccount('legacy', {
+        claudeAiOauth: oauth('L', NOW + HOUR),
+        oauthAccount: { emailAddress: 'me@example.com' },
+      });
+      const rowBefore = await h.vault.getAccount(legacy.id);
+      await expect(relogin(engine, h, legacy.id)).rejects.toMatchObject({
+        code: 'pair_blocked',
+        message: 'an older cctl would next read this vault. Nothing was changed.',
+      });
+      expect(asked).toBe(1);
+      expect(await h.vault.getAccount(legacy.id)).toEqual(rowBefore);
+      expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('L');
     });
-    await h.vault.addAccount('work', orgBundle('W', 'org-a'));
-    const legacy = await h.vault.addAccount('legacy', {
-      claudeAiOauth: oauth('L', NOW + HOUR),
-      oauthAccount: { emailAddress: 'me@example.com' },
-    });
-    await engine.reauthenticate(legacy.id, { code: 'c', state: 's', verifier: 'v' });
-    expect(asked).toBe(1);
-    expect(await h.vault.getAccount(legacy.id)).not.toHaveProperty('organizationUuid');
-    expect(await h.vault.getAccount(legacy.id)).not.toHaveProperty('accountUuid');
-    expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('NEW');
-  });
+  }
 });
 
 describe('the pair check never costs a token that was obtained', () => {

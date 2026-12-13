@@ -2790,6 +2790,20 @@ export class Vault {
     return this.applyMetadata(id, bundle);
   }
 
+  // A fresh sign-in spends nothing stored, so a re-login may be refused where a bundle write may not.
+  async refuseReloginFormingPair(id: string, bundle: CredentialBundle): Promise<void> {
+    if (this.pairBlocker === undefined || bundle.oauthAccount === undefined) return;
+    const rows = allRowsOf(await this.loadState());
+    const row = rows.find((r) => r.id === id);
+    if (row === undefined) return;
+    const next = { ...row };
+    applyBundleMetadata(next, bundle, noopLogger);
+    await this.refuseFormingPair(
+      rows,
+      rows.map((r) => (r.id === id ? next : r)),
+    );
+  }
+
   // Every change a bundle makes to a row's identity passes here; tokens never wait on the pair check.
   private async applyMetadata(id: string, bundle: CredentialBundle): Promise<boolean> {
     const st = await this.loadState();

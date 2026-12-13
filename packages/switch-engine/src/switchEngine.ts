@@ -7493,6 +7493,7 @@ export class SwitchEngine {
         const bundle: CredentialBundle = oauthAccount
           ? { claudeAiOauth: creds, oauthAccount }
           : { claudeAiOauth: creds };
+        await this.vault.refuseReloginFormingPair(accountId, bundle);
         await this.vault.writeBundle(accountId, bundle);
         await this.vault.clearQuarantine(accountId);
         if (!prior) await this.adoptAsGlobalLiveLocked(accountId);
@@ -7676,6 +7677,7 @@ export class SwitchEngine {
     const bundle: CredentialBundle = oauthAccount
       ? { claudeAiOauth: creds, oauthAccount }
       : { claudeAiOauth: creds };
+    await this.vault.refuseReloginFormingPair(existing.id, bundle);
     // Overwrite the encrypted bundle IN PLACE (same id) so every attribution row keyed to this
     // id stays valid, then lift quarantine: a successful capture means the account can
     // authenticate again. `clearQuarantine` is a no-op flag-wise if it was never quarantined
