@@ -2471,15 +2471,14 @@ describe('the pair check never costs a token that was obtained', () => {
     return legacy.id;
   }
 
-  it('stores the rotated token of a network refresh, withholding only the identity change', async () => {
+  it('stores the rotated token of a network refresh, and the row gains its ids', async () => {
     const h = await harness();
     const legacy = await legacyBeside(h);
     const refreshed: string[] = [];
     await checkedEngine(h, refreshed).refreshToken(legacy);
     expect(refreshed).toEqual(['r-L']);
     expect((await h.vault.readBundle(legacy)).claudeAiOauth.refreshToken).toBe('r-NET-L');
-    expect(await h.vault.getAccount(legacy)).not.toHaveProperty('organizationUuid');
-    expect((await readdir(h.paths.vaultDir)).includes('groups.json')).toBe(false);
+    expect((await h.vault.getAccount(legacy))?.organizationUuid).toBe('org-b');
   });
 
   it('lets a switch to that row go through', async () => {
@@ -2535,4 +2534,60 @@ describe('a keychain re-login whose block names an empty account id', () => {
     expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('OLD');
     expect((await h.vault.getAccount(work.id))?.emailAddress).toBe('me@example.com');
   });
+});
+
+describe('rotations of a row whose bundle gives it a second organization, under the pair check', () => {
+  for (const check of ['objects', 'throws'] as const) {
+    function checkedEngine(h: Harness): SwitchEngine {
+      return new SwitchEngine({
+        paths: h.paths,
+        protector: new InsecurePassthroughProtector(),
+        pairBlocker: () =>
+          check === 'objects'
+            ? Promise.resolve('the cctl at /usr/bin/cctl (v1.0.5) predates it')
+            : Promise.reject(new Error('lookup exploded')),
+        refresh: (cur) => Promise.resolve(cur),
+        clock: () => NOW,
+        refreshSkewMs: 5 * 60 * 1000,
+        minSwitchIntervalMs: 0,
+        lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      });
+    }
+    async function legacyBeside(h: Harness): Promise<{ legacy: string; work: string }> {
+      const legacy = await h.vault.addAccount('legacy', {
+        claudeAiOauth: oauth('L', NOW + HOUR),
+        oauthAccount: me('org-b'),
+      });
+      const file = join(h.paths.vaultDir, 'accounts.json');
+      const reg = JSON.parse(await readFile(file, 'utf8')) as {
+        accounts: Record<string, unknown>[];
+      };
+      for (const row of reg.accounts) {
+        for (const key of ['accountUuid', 'organizationUuid', 'metadataRev']) delete row[key];
+      }
+      await writeFile(file, JSON.stringify(reg, null, 2));
+      const work = await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+      return { legacy: legacy.id, work: work.id };
+    }
+
+    it(`stores the rotation adopted on refresh (check ${check})`, async () => {
+      const h = await harness();
+      const { legacy } = await legacyBeside(h);
+      const engine = checkedEngine(h);
+      await engine.activate(legacy);
+      await h.credStore.writeLiveCredentials(oauth('L-rotated', NOW + 5 * HOUR));
+      await engine.refreshToken(legacy);
+      expect((await h.vault.readBundle(legacy)).claudeAiOauth.accessToken).toBe('L-rotated');
+    });
+
+    it(`stores the rotation adopted on a switch away (check ${check})`, async () => {
+      const h = await harness();
+      const { legacy, work } = await legacyBeside(h);
+      const engine = checkedEngine(h);
+      await engine.activate(legacy);
+      await h.credStore.writeLiveCredentials(oauth('L-rotated', NOW + 5 * HOUR));
+      await engine.activate(work);
+      expect((await h.vault.readBundle(legacy)).claudeAiOauth.accessToken).toBe('L-rotated');
+    });
+  }
 });

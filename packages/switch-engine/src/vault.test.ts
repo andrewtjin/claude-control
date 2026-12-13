@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -830,7 +829,7 @@ function orgBundle(access: string, organization: string | undefined): Credential
 }
 
 describe('a bundle write that would first store one account in two organizations', () => {
-  it('asks the pair check, and an objection withholds only the identity change', async () => {
+  it('never asks the pair check: the tokens are stored and the row gains its ids', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ce-vault-'));
     dirs.push(dir);
     let asked = 0;
@@ -851,15 +850,23 @@ describe('a bundle write that would first store one account in two organizations
       oauthAccount: { emailAddress: 'me@example.com' },
     });
     await v.writeBundle(legacy.id, orgBundle('l2', 'org-b'));
-    expect(asked).toBe(1);
-    expect((await v.getAccount(legacy.id))?.accountUuid).toBeUndefined();
+    expect(asked).toBe(0);
+    expect(await v.getAccount(legacy.id)).toMatchObject({
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-b',
+    });
     expect((await v.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('l2');
-    expect(existsSync(join(dir, 'vault', 'groups.json'))).toBe(false);
+    const tag = (
+      JSON.parse(await readFile(join(dir, 'vault', 'groups.json'), 'utf8')) as {
+        schemaVersion: unknown;
+      }
+    ).schemaVersion;
+    expect(tag).toBe(5);
   });
 });
 
 describe('a pair check that cannot run', () => {
-  it('never fails a bundle write, and refuses an add saying the versions could not be checked', async () => {
+  it('refuses an add saying the versions could not be checked', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ce-vault-'));
     dirs.push(dir);
     const v = new Vault(
@@ -871,13 +878,6 @@ describe('a pair check that cannot run', () => {
       () => Promise.reject(new Error('profile unreadable')),
     );
     await v.addAccount('work', orgBundle('w', 'org-a'));
-    const legacy = await v.addAccount('legacy', {
-      claudeAiOauth: { accessToken: 'l', refreshToken: 'r-l', expiresAt: 999 },
-      oauthAccount: { emailAddress: 'me@example.com' },
-    });
-    await v.writeBundle(legacy.id, orgBundle('l2', 'org-b'));
-    expect((await v.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('l2');
-    expect((await v.getAccount(legacy.id))?.accountUuid).toBeUndefined();
     await expect(v.addAccount('personal', orgBundle('p', 'org-b'))).rejects.toMatchObject({
       code: 'pair_blocked',
       message: 'the installed cctl versions could not be checked. Nothing was changed.',
