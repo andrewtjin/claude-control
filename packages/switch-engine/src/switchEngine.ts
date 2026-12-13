@@ -53,6 +53,7 @@ import {
   loginsMatching,
   mayBeSameLogin,
   nonEmptyText,
+  type LoginRef,
 } from './login.js';
 import {
   DEFAULT_REFRESH_SKEW_MS,
@@ -1102,6 +1103,26 @@ type IdentityAnchor = (typeof IDENTITY_ANCHORS)[number];
  *  vault.ts's `asString`), so a value that is not a string is not an anchor at all. */
 function anchorValue(value: unknown): string | undefined {
   return nonEmptyText(value);
+}
+
+// What a row records of its login; its bundle's block fills only what the row does not.
+function rowLogin(
+  row: StoredAccount | undefined,
+  block: OauthAccount | undefined,
+): { accountUuid?: string | undefined; organizationUuid?: string | undefined } {
+  return {
+    accountUuid: row?.accountUuid ?? nonEmptyText(block?.accountUuid),
+    organizationUuid: row?.organizationUuid ?? nonEmptyText(block?.organizationUuid),
+  };
+}
+
+// Another stored row of the same account, while which login is which needs both ids to tell.
+function otherLoginOfAccount(
+  rows: readonly StoredAccount[],
+  rowId: string,
+  login: LoginRef,
+): StoredAccount | undefined {
+  return loginsMatching(rows, { accountUuid: login.accountUuid }).find((r) => r.id !== rowId);
 }
 
 // Why a login of `existing`'s own account is still not `existing`'s, as a refusal clause.
@@ -8569,7 +8590,15 @@ export class SwitchEngine {
     const prior = knownPrior ?? (await this.readPriorLive(rt, pending));
     const live = await rt.credStore.readLiveCredentials();
     const liveIdentity = await rt.credStore.readOauthAccount();
-    const identityIsTargets = mayBeSameLogin(target?.oauthAccount, liveIdentity);
+    const rows = await this.vault.listAllAccounts();
+    const targetLogin = rowLogin(
+      rows.find((r) => r.id === pending.targetId),
+      target?.oauthAccount,
+    );
+    const identityIsTargets =
+      compareLogins(targetLogin, liveIdentity) === 'same' ||
+      (mayBeSameLogin(targetLogin, liveIdentity) &&
+        otherLoginOfAccount(rows, pending.targetId, targetLogin) === undefined);
     const mayForward = mode === 'recover' && candidacy.ok;
     if (!candidacy.ok) {
       this.log.warn(
@@ -8795,9 +8824,24 @@ export class SwitchEngine {
     // provable owner mismatch must skip — persisting another account's tokens under this id
     // would corrupt both the bundle and every usage-attribution row keyed to it. Unprovable
     // (either side missing a uuid) falls through to the token comparison, as before.
-    const prevUuid = prevBundle.oauthAccount?.accountUuid;
-    if (isOtherLogin(prevBundle.oauthAccount, liveOauthAccount)) {
+    const rows = await this.vault.listAllAccounts();
+    const prevLogin = rowLogin(
+      rows.find((r) => r.id === prevActiveId),
+      prevBundle.oauthAccount,
+    );
+    const prevUuid = prevLogin.accountUuid;
+    if (isOtherLogin(prevLogin, liveOauthAccount)) {
       return { kind: 'refused', reason: 'the live login is another account', silent: true };
+    }
+    if (
+      compareLogins(prevLogin, liveOauthAccount) !== 'same' &&
+      otherLoginOfAccount(rows, prevActiveId, prevLogin) !== undefined
+    ) {
+      return {
+        kind: 'refused',
+        reason: 'the live login may be another login of the account',
+        silent: true,
+      };
     }
     if (liveNow.refreshToken === prevBundle.claudeAiOauth.refreshToken) return { kind: 'none' };
 
@@ -8823,9 +8867,7 @@ export class SwitchEngine {
     // business re-identifying the account it saves it into; when neither side has a block the
     // write carries none rather than inventing one.
     const provenLive =
-      compareLogins(prevBundle.oauthAccount, liveOauthAccount) === 'same'
-        ? liveOauthAccount
-        : undefined;
+      compareLogins(prevLogin, liveOauthAccount) === 'same' ? liveOauthAccount : undefined;
     return { kind: 'adopt', oauthAccount: provenLive ?? prevBundle.oauthAccount };
   }
 
