@@ -5471,7 +5471,8 @@ export class SwitchEngine {
                 holders,
                 identityId: named?.id ?? null,
                 ...(liveLogin.accountUuid !== undefined
-                  ? { identityUuid: liveLogin.accountUuid }
+                  ? // eslint-disable-next-line local/login-id-reads -- reported to the operator
+                    { identityUuid: liveLogin.accountUuid }
                   : {}),
               },
             }
@@ -5487,11 +5488,13 @@ export class SwitchEngine {
         id: owner,
         hasCreds: true,
         refreshPrint,
+        // eslint-disable-next-line local/login-id-reads -- reported to the operator
         mismatch: { identityId: named?.id ?? null, identityUuid: liveLogin.accountUuid! },
       };
     }
     if (named !== undefined) return { id: named.id, hasCreds: true, refreshPrint };
     if (liveLogin.accountUuid !== undefined && loginsMatching(allRows, oauth).length === 0) {
+      // eslint-disable-next-line local/login-id-reads -- reported to the operator
       return { id: null, hasCreds: true, refreshPrint, foreignUuid: liveLogin.accountUuid };
     }
     // Credentials with no identity block name nobody we can attribute — not a violation we can act on.

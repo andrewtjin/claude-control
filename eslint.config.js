@@ -52,7 +52,12 @@ const loginIdReads = {
         node = at;
         at = at.parent;
       }
-      if (at.type === 'Property' && at.value === node && at.parent.type === 'ObjectExpression') {
+      if (
+        at.type === 'Property' &&
+        at.value === node &&
+        at.parent.type === 'ObjectExpression' &&
+        namesAccountId(at.key, at.computed)
+      ) {
         return true;
       }
       if (at.type === 'UnaryExpression' && at.operator === 'typeof') return true;
@@ -62,7 +67,8 @@ const loginIdReads = {
       return (
         at.type === 'AssignmentExpression' &&
         at.right === node &&
-        at.left.type === 'MemberExpression'
+        at.left.type === 'MemberExpression' &&
+        namesAccountId(at.left.property, at.left.computed)
       );
     };
     return {

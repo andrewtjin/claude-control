@@ -1143,6 +1143,7 @@ function setIfPresent(account: StoredAccount, key: IdentityKey, block: OauthAcco
 function identityMatches(account: StoredAccount, acct: OauthAccount, log: Logger): boolean {
   if (!isOtherLogin(account, acct)) return true;
   log.warn(
+    // eslint-disable-next-line local/login-id-reads -- logged for the operator
     { accountId: account.id, stored: account.accountUuid, refused: acct.accountUuid },
     'bundle write carries a different account identity; leaving the registry row unchanged',
   );
