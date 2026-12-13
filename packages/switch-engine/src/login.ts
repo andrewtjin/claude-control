@@ -8,17 +8,17 @@ export interface LoginRef {
 export type LoginMatch = 'same' | 'likely' | 'different' | 'unknown';
 
 // Identity blocks are unvalidated upstream JSON: only a non-empty string is an id.
-function id(value: unknown): string | undefined {
+export function nonEmptyText(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
 export function compareLogins(a: LoginRef | undefined, b: LoginRef | undefined): LoginMatch {
-  const accountA = id(a?.accountUuid);
-  const accountB = id(b?.accountUuid);
+  const accountA = nonEmptyText(a?.accountUuid);
+  const accountB = nonEmptyText(b?.accountUuid);
   if (accountA === undefined || accountB === undefined) return 'unknown';
   if (accountA !== accountB) return 'different';
-  const orgA = id(a?.organizationUuid);
-  const orgB = id(b?.organizationUuid);
+  const orgA = nonEmptyText(a?.organizationUuid);
+  const orgB = nonEmptyText(b?.organizationUuid);
   if (orgA === undefined || orgB === undefined) return 'likely';
   return orgA === orgB ? 'same' : 'different';
 }
@@ -46,7 +46,7 @@ export function findLogin<T extends LoginRef>(
   const exact = rows.find((row) => compareLogins(row, ref) === 'same');
   if (exact !== undefined) return exact;
   const likely = rows.filter((row) => compareLogins(row, ref) === 'likely');
-  const organizations = new Set(likely.map((row) => id(row.organizationUuid)));
+  const organizations = new Set(likely.map((row) => nonEmptyText(row.organizationUuid)));
   return organizations.size > 1 ? undefined : likely[0];
 }
 
@@ -54,21 +54,21 @@ export function findLogin<T extends LoginRef>(
 export function duplicateLogins<T extends LoginRef>(rows: readonly T[]): T[][] {
   const byAccount = new Map<string, T[]>();
   for (const row of rows) {
-    const account = id(row.accountUuid);
+    const account = nonEmptyText(row.accountUuid);
     if (account === undefined) continue;
     byAccount.set(account, [...(byAccount.get(account) ?? []), row]);
   }
   const groups: T[][] = [];
   for (const sameAccount of byAccount.values()) {
     const organizations = new Set(
-      sameAccount.map((row) => id(row.organizationUuid)).filter((o) => o !== undefined),
+      sameAccount.map((row) => nonEmptyText(row.organizationUuid)).filter((o) => o !== undefined),
     );
     if (organizations.size <= 1) {
       groups.push(sameAccount);
       continue;
     }
     for (const organization of organizations) {
-      groups.push(sameAccount.filter((row) => id(row.organizationUuid) === organization));
+      groups.push(sameAccount.filter((row) => nonEmptyText(row.organizationUuid) === organization));
     }
   }
   return groups.filter((group) => group.length > 1);
@@ -77,8 +77,8 @@ export function duplicateLogins<T extends LoginRef>(rows: readonly T[]): T[][] {
 export function holdsAccountInTwoOrganizations(rows: readonly LoginRef[]): boolean {
   const organizationsOf = new Map<string, Set<string>>();
   for (const row of rows) {
-    const account = id(row.accountUuid);
-    const organization = id(row.organizationUuid);
+    const account = nonEmptyText(row.accountUuid);
+    const organization = nonEmptyText(row.organizationUuid);
     if (account === undefined || organization === undefined) continue;
     const seen = organizationsOf.get(account) ?? new Set<string>();
     seen.add(organization);

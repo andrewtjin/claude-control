@@ -22,8 +22,9 @@ import {
   MAX_RULE_FOLDERS,
   duplicateLogins,
   holdsAccountInTwoOrganizations,
-  isOtherLogin,
   loginsMatching,
+  mayBeSameLogin,
+  nonEmptyText,
   sanitizeTerminalText,
   type LoginRef,
   type AccountPlanFacts,
@@ -208,11 +209,8 @@ export function loginOf(entry: ExportedAccount): {
   organizationUuid?: string;
 } {
   const block = entry.bundle?.oauthAccount;
-  const accountUuid =
-    entry.accountUuid ?? (typeof block?.accountUuid === 'string' ? block.accountUuid : undefined);
-  const organizationUuid =
-    entry.organizationUuid ??
-    (typeof block?.organizationUuid === 'string' ? block.organizationUuid : undefined);
+  const accountUuid = entry.accountUuid ?? nonEmptyText(block?.accountUuid);
+  const organizationUuid = entry.organizationUuid ?? nonEmptyText(block?.organizationUuid);
   return {
     ...(accountUuid !== undefined ? { accountUuid } : {}),
     ...(organizationUuid !== undefined ? { organizationUuid } : {}),
@@ -409,9 +407,11 @@ function parsePlan(value: unknown, where: string): AccountPlanFacts {
 function parseAccount(value: unknown, i: number): ExportedAccount {
   const where = `accounts[${i}]`;
   const o = obj(value, where);
-  const accountUuid = optPlain(o['accountUuid'], `${where}.accountUuid`);
+  const accountUuid = nonEmptyText(optPlain(o['accountUuid'], `${where}.accountUuid`));
   const emailAddress = optPlain(o['emailAddress'], `${where}.emailAddress`);
-  const organizationUuid = optPlain(o['organizationUuid'], `${where}.organizationUuid`);
+  const organizationUuid = nonEmptyText(
+    optPlain(o['organizationUuid'], `${where}.organizationUuid`),
+  );
   const id = optStr(o['id'], `${where}.id`);
   if (id !== undefined && !ACCOUNT_ID_PATTERN.test(id)) bad(`${where}.id is not an account id`);
   const plan = o['plan'] === undefined ? undefined : parsePlan(o['plan'], `${where}.plan`);
@@ -437,7 +437,7 @@ function parseAccount(value: unknown, i: number): ExportedAccount {
       const bundleEmail = bundle.oauthAccount.emailAddress;
       const otherLogin =
         accountUuid !== undefined && typeof bundleUuid === 'string'
-          ? isOtherLogin({ accountUuid, organizationUuid }, bundle.oauthAccount)
+          ? !mayBeSameLogin({ accountUuid, organizationUuid }, bundle.oauthAccount)
           : accountUuid === undefined &&
             typeof bundleUuid !== 'string' &&
             emailAddress !== undefined &&

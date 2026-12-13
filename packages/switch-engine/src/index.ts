@@ -194,6 +194,7 @@ export {
   isOtherLogin,
   loginsMatching,
   mayBeSameLogin,
+  nonEmptyText,
   type LoginMatch,
   type LoginRef,
 } from './login.js';

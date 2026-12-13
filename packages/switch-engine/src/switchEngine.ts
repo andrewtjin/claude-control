@@ -46,7 +46,14 @@ import {
 import { IntentStore } from './intent.js';
 import { LOCK_STALE_MS, acquireLock, yieldLock, type Lock, type LockOptions } from './lock.js';
 import { noopLogger, type Logger } from './logger.js';
-import { compareLogins, findLogin, isOtherLogin, loginsMatching, mayBeSameLogin } from './login.js';
+import {
+  compareLogins,
+  findLogin,
+  isOtherLogin,
+  loginsMatching,
+  mayBeSameLogin,
+  nonEmptyText,
+} from './login.js';
 import {
   DEFAULT_REFRESH_SKEW_MS,
   exchangeAuthorizationCode as defaultExchange,
@@ -1094,7 +1101,7 @@ type IdentityAnchor = (typeof IDENTITY_ANCHORS)[number];
 /** An anchor read out of an identity block. The block is unvalidated upstream JSON (see
  *  vault.ts's `asString`), so a value that is not a string is not an anchor at all. */
 function anchorValue(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
+  return nonEmptyText(value);
 }
 
 // Why a login of `existing`'s own account is still not `existing`'s, as a refusal clause.
@@ -7810,7 +7817,8 @@ export class SwitchEngine {
         // True only when both sides had a uuid and the guard actually compared them — a
         // provider response with no identity block must read as "unverified", never "passed".
         identityVerified:
-          existing.accountUuid !== undefined && oauthAccount?.accountUuid !== undefined,
+          existing.accountUuid !== undefined &&
+          nonEmptyText(oauthAccount?.accountUuid) !== undefined,
       };
     });
   }

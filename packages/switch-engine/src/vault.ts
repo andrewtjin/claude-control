@@ -58,6 +58,7 @@ import {
   isOtherLogin,
   loginsMatching,
   mayBeSameLogin,
+  nonEmptyText,
 } from './login.js';
 import {
   buildFolderBindingSnapshot,
@@ -1126,7 +1127,7 @@ function asString(value: unknown): string | undefined {
  *  `identityMatches`. Past that gate a changed value is a legitimately changed fact, not an
  *  intruder, so it is applied. Returns whether the row changed. */
 function setIfPresent(account: StoredAccount, key: IdentityKey, value: unknown): boolean {
-  const next = asString(value);
+  const next = nonEmptyText(value);
   if (next === undefined || account[key] === next) return false;
   account[key] = next;
   return true;
@@ -1247,13 +1248,12 @@ interface RegistryState {
 /** The fields of an identity that are set, ready to spread onto a row: an absent field stays
  *  absent rather than becoming an explicit `undefined` key. */
 function definedIdentity(identity: AccountIdentity): AccountIdentity {
-  return {
-    ...(identity.accountUuid !== undefined ? { accountUuid: identity.accountUuid } : {}),
-    ...(identity.emailAddress !== undefined ? { emailAddress: identity.emailAddress } : {}),
-    ...(identity.organizationUuid !== undefined
-      ? { organizationUuid: identity.organizationUuid }
-      : {}),
-  };
+  const out: AccountIdentity = {};
+  for (const key of ['accountUuid', 'emailAddress', 'organizationUuid'] as const) {
+    const value = nonEmptyText(identity[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }
 
 function allRowsOf(st: RegistryState): StoredAccount[] {
@@ -2297,8 +2297,9 @@ export class Vault {
     // no login (or not as text) leaves the stated one to decide.
     const block = bundle.oauthAccount;
     const login = {
-      accountUuid: asString(block?.accountUuid) ?? opts.identity?.accountUuid,
-      organizationUuid: asString(block?.organizationUuid) ?? opts.identity?.organizationUuid,
+      accountUuid: nonEmptyText(block?.accountUuid) ?? nonEmptyText(opts.identity?.accountUuid),
+      organizationUuid:
+        nonEmptyText(block?.organizationUuid) ?? nonEmptyText(opts.identity?.organizationUuid),
     };
     const stored = storedLoginOf(allRows, login);
     if (stored) {

@@ -176,6 +176,12 @@ describe('parseExportPayload', () => {
     expect(refusal(p)).toContain('carries the tokens of another');
   });
 
+  it('refuses an account whose tokens name an empty login', () => {
+    const p = payload();
+    p.accounts[0]!.bundle = bundle('W', '');
+    expect(refusal(p)).toContain('carries the tokens of another');
+  });
+
   it('refuses the same login listed twice', () => {
     const p = payload();
     p.accounts.push({ ...p.accounts[0]!, label: 'again' });
