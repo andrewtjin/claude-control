@@ -2053,6 +2053,16 @@ describe('re-login of one account held in two organizations', () => {
       expect(message).toContain('"Select organization"');
     });
 
+    it(`${flow}: refuses a login naming only the shared email while another login is stored`, async () => {
+      const h = await harness(undefined, reportedLogin());
+      const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+      await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+      reported = { emailAddress: 'me@example.com' };
+      const message = await refusedUnchanged(h, relogin(h, work.id));
+      expect(message).toContain('did not say which organization');
+      expect(message).toContain('sign in again');
+    });
+
     it(`${flow}: accepts a login naming no organization when no other login of the account is stored`, async () => {
       const h = await harness(undefined, reportedLogin());
       const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
@@ -2062,6 +2072,33 @@ describe('re-login of one account held in two organizations', () => {
       expect((await h.vault.getAccount(work.id))?.organizationUuid).toBe('org-a');
     });
   }
+
+  it('refuses a code exchange that names nobody while another login of the account is stored', async () => {
+    const silent: ExchangeFn = () =>
+      Promise.resolve({ claudeAiOauth: oauth('NEW', NOW + 10 * HOUR) });
+    const h = await harness(undefined, silent);
+    const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+    await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+    const message = await refusedUnchanged(
+      h,
+      h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' }),
+    );
+    expect(message).toContain('did not say which organization');
+  });
+
+  it('refuses a code exchange naming an empty account id and another email', async () => {
+    const h = await harness(undefined, reportedLogin());
+    const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+    reported = { accountUuid: '', emailAddress: 'someone-else@example.com' };
+    await refusedUnchanged(
+      h,
+      h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' }),
+    );
+    expect(await h.vault.getAccount(work.id)).toMatchObject({
+      accountUuid: 'uuid-me',
+      emailAddress: 'me@example.com',
+    });
+  });
 
   it("refuses an import whose tokens are the account's login in another organization", () => {
     const stored = { id: 'w', label: 'work', accountUuid: 'uuid-me', organizationUuid: 'org-a' };
@@ -2094,4 +2131,42 @@ describe('getActiveId with one account in two organizations in one slot', () => 
     await h.vault.setActive(personal.id);
     expect(await h.engine.getActiveId()).toBe(personal.id);
   });
+});
+
+describe('recovery of a switch to one login of an account held in two organizations', () => {
+  for (const blockOrganization of [undefined, 'org-b']) {
+    it(`never stores the other organization's live token under the target (its block: ${String(blockOrganization)})`, async () => {
+      const h = await harness();
+      const work = await h.vault.addAccount('work', orgBundle('A', 'org-a'));
+      const block = {
+        ...me(),
+        ...(blockOrganization !== undefined ? { organizationUuid: blockOrganization } : {}),
+      };
+      const personal = await h.vault.addAccount(
+        'personal',
+        { claudeAiOauth: oauth('B', NOW + HOUR), oauthAccount: block },
+        { identity: me('org-b') },
+      );
+      expect((await h.vault.getAccount(personal.id))?.organizationUuid).toBe('org-b');
+      await h.vault.setActive(work.id);
+      await h.credStore.writeLiveCredentials(oauth('A-rotated', NOW + 5 * HOUR));
+      await h.credStore.writeOauthAccount(me('org-a'));
+      await h.intent.write({
+        phase: 'written',
+        targetId: personal.id,
+        prevActiveId: work.id,
+        hasRollback: false,
+        startedAtMs: NOW,
+      });
+      await h.vault.createRule({
+        folders: [join(h.paths.claudeDir, '..', 'proj')],
+        include: [personal.id],
+      });
+      await h.engine.recover();
+      expect({
+        personalToken: (await h.vault.readBundle(personal.id)).claudeAiOauth.accessToken,
+        liveToken: (await h.credStore.readLiveCredentials())?.accessToken,
+      }).toEqual({ personalToken: 'B', liveToken: 'A-rotated' });
+    });
+  }
 });

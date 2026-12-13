@@ -3605,6 +3605,30 @@ describe('export then import of one account held in two organizations', () => {
       (await m.engine.listAllAccounts()).map((a) => [a.label, a.organizationUuid]),
     );
 
+  it('agrees in the dry run and the real run on a login naming no organization', async () => {
+    const a = await machine();
+    await a.engine.addAccount('standby', bundle('S1', 'uuid-me'));
+    const file = join(a.root, 'one.cctl');
+    expect(await runExport(file, exportAll, a.deps)).toEqual({ failed: 0 });
+
+    const b = await machine();
+    await b.engine.addAccount('work', inOrg('W1', 'org-a'));
+    await b.engine.addAccount('personal', inOrg('P1', 'org-b'));
+    const dry = await runImport(file, { dryRun: true, replace: false }, b.deps);
+    const dryText = b.out.join('');
+    b.out.length = 0;
+    const real = await runImport(file, { dryRun: false, replace: false }, b.deps).catch(
+      (e: unknown) => ({ threw: (e as Error).message }),
+    );
+    expect(real).toEqual(dry);
+    for (const text of [dryText, b.out.join('')]) {
+      expect(text).toContain('which organization');
+      expect(text).toContain('"work"');
+      expect(text).toContain('"personal"');
+    }
+    expect((await b.engine.listAllAccounts()).map((x) => x.label)).toEqual(['work', 'personal']);
+  });
+
   it('rebuilds both accounts, each rule member bound to its own organization', async () => {
     const a = await machine();
     const work = await a.engine.addAccount('work', inOrg('W1', 'org-a'));

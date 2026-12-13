@@ -1203,6 +1203,27 @@ describe('planImport: one account in two organizations', () => {
     expect((plan.accounts[0] as { reason: string }).reason).toContain('"personal"');
   });
 
+  it('leaves out a login naming no organization when this account is stored in two here', async () => {
+    const plan = await planImport(
+      input({
+        payload: payload({
+          accounts: [entry('standby', { accountUuid: 'uuid-me' })],
+          rules: [fileRule({ folders: ['/proj'], include: ['standby'] })],
+        }),
+        accounts: [
+          local(ID1, 'work', { accountUuid: 'uuid-me', organizationUuid: 'org-a' }),
+          local(ID2, 'personal', { accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+        ],
+      }),
+    );
+    expect(plan.accounts[0]!.kind).not.toBe('add');
+    const text = renderImportPlan(plan);
+    expect(text).toContain('which organization');
+    expect(text).toContain('"work"');
+    expect(text).toContain('"personal"');
+    expect(plan.rules[0]!.include).toEqual([]);
+  });
+
   it('binds a member to the organization stored here', async () => {
     const plan = await planImport(
       input({

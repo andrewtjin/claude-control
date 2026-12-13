@@ -813,6 +813,43 @@ function orgBundle(access: string, organization: string | undefined): Credential
   };
 }
 
+describe('a bundle write whose identity block carries an empty id', () => {
+  it("leaves the row's account id alone", async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: { accountUuid: '', emailAddress: 'x@example.com' },
+    });
+    expect((await v.getAccount(work.id))?.accountUuid).toBe('uuid-me');
+  });
+
+  it('leaves the organization of one row of a pair alone, so the pair and its tag survive', async () => {
+    const { v, registryPath } = await vaultAt();
+    const rulesPath = join(registryPath, '..', 'groups.json');
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.addAccount('personal', orgBundle('p', 'org-b'));
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: {
+        accountUuid: 'uuid-me',
+        emailAddress: 'me@example.com',
+        organizationUuid: '',
+      },
+    });
+    const row = await v.getAccount(work.id);
+    const tag = (JSON.parse(await readFile(rulesPath, 'utf8')) as { schemaVersion: unknown })
+      .schemaVersion;
+    const report = await v.dedupeAccounts();
+    expect({
+      org: row?.organizationUuid,
+      tag,
+      merged: report.merged.length,
+      left: (await v.listAccounts()).map((a) => a.label),
+    }).toEqual({ org: 'org-a', tag: 5, merged: 0, left: ['work', 'personal'] });
+  });
+});
+
 describe('a bundle write naming the same account in another organization', () => {
   it('leaves the row as it is', async () => {
     const { v, registryPath } = await vaultAt();
