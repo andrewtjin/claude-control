@@ -7474,11 +7474,12 @@ export class SwitchEngine {
         const oauthAccount = await this.configDirStore(configDir).readOauthAccount();
 
         // Attribution guard — see reloginFromConfigDir for why a mismatch is fatal, not a warning.
-        const refusal = reloginIdentityRefusal(
-          existing,
-          oauthAccount,
-          await this.vault.listAllAccounts(),
-        );
+        const refusal =
+          organizationRefusal(existing, oauthAccount, await this.vault.listAllAccounts()) ??
+          (isOtherLogin(existing, oauthAccount)
+            ? // eslint-disable-next-line local/login-id-reads -- named in the refusal
+              `is a different account (${oauthAccount?.emailAddress ?? String(oauthAccount?.accountUuid)}) than "${existing.label}"`
+            : undefined);
         if (refusal !== undefined) {
           throw new RefreshError(
             `the captured login ${refusal} - re-login must use the SAME account to keep its usage history intact`,
