@@ -2349,7 +2349,7 @@ describe('a row cctl made live, beside another organization of its account', () 
 });
 
 describe('a re-login that would first store one account in two organizations', () => {
-  it('asks the pair check first, and a refusal changes nothing', async () => {
+  it('asks the pair check, and an objection keeps the tokens under the row unchanged', async () => {
     let asked = 0;
     const h = await harness();
     const engine = new SwitchEngine({
@@ -2372,12 +2372,11 @@ describe('a re-login that would first store one account in two organizations', (
       claudeAiOauth: oauth('L', NOW + HOUR),
       oauthAccount: { emailAddress: 'me@example.com' },
     });
-    await expect(
-      engine.reauthenticate(legacy.id, { code: 'c', state: 's', verifier: 'v' }),
-    ).rejects.toMatchObject({ code: 'pair_blocked' });
+    await engine.reauthenticate(legacy.id, { code: 'c', state: 's', verifier: 'v' });
     expect(asked).toBe(1);
     expect(await h.vault.getAccount(legacy.id)).not.toHaveProperty('organizationUuid');
-    expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('L');
+    expect(await h.vault.getAccount(legacy.id)).not.toHaveProperty('accountUuid');
+    expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('NEW');
   });
 });
 

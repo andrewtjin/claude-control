@@ -1323,13 +1323,24 @@ export class Vault {
   ) {}
 
   // Asked only by a write that would first hold one account in two organizations.
+  private async pairObjection(
+    before: readonly StoredAccount[],
+    after: readonly LoginRef[],
+  ): Promise<string | undefined> {
+    if (this.pairBlocker === undefined || holdsAccountInTwoOrganizations(before)) return undefined;
+    if (!holdsAccountInTwoOrganizations(after)) return undefined;
+    try {
+      return await this.pairBlocker();
+    } catch {
+      return 'the installed cctl versions could not be checked';
+    }
+  }
+
   private async refuseFormingPair(
     before: readonly StoredAccount[],
     after: readonly LoginRef[],
   ): Promise<void> {
-    if (this.pairBlocker === undefined || holdsAccountInTwoOrganizations(before)) return;
-    if (!holdsAccountInTwoOrganizations(after)) return;
-    const reason = await this.pairBlocker();
+    const reason = await this.pairObjection(before, after);
     if (reason !== undefined) {
       throw new VaultError(`${reason}. Nothing was changed.`, { code: 'pair_blocked' });
     }
@@ -2750,27 +2761,12 @@ export class Vault {
    *  writes only while the old tokens are still the stored ones needs to know which side of the
    *  blob a failure came from. */
   async writeBundle(id: string, bundle: CredentialBundle, onStored?: () => void): Promise<void> {
-    await this.refuseRowFormingPair(id, bundle);
     ensureDir(join(this.vaultDir, id));
     const blob = await this.protector.protect(Buffer.from(JSON.stringify(bundle), 'utf8'));
     await atomicWriteFile(this.bundlePath(id), blob);
     onStored?.();
     this.printsByBlob.set(blobDigest(blob), tokenPrints(bundle.claudeAiOauth));
     await this.applyMetadata(id, bundle);
-  }
-
-  // Every change a bundle makes to a row's identity passes here before anything is written.
-  private async refuseRowFormingPair(id: string, bundle: CredentialBundle): Promise<void> {
-    if (this.pairBlocker === undefined || bundle.oauthAccount === undefined) return;
-    const rows = allRowsOf(await this.loadState());
-    const row = rows.find((r) => r.id === id);
-    if (row === undefined) return;
-    const next = { ...row };
-    applyBundleMetadata(next, bundle, noopLogger);
-    await this.refuseFormingPair(
-      rows,
-      rows.map((r) => (r.id === id ? next : r)),
-    );
   }
 
   /**
@@ -2791,15 +2787,25 @@ export class Vault {
    * an error, and — being a registry read-modify-write — the credential lock MUST be held.
    */
   async syncMetadata(id: string, bundle: CredentialBundle): Promise<boolean> {
-    await this.refuseRowFormingPair(id, bundle);
     return this.applyMetadata(id, bundle);
   }
 
+  // Every change a bundle makes to a row's identity passes here; tokens never wait on the pair check.
   private async applyMetadata(id: string, bundle: CredentialBundle): Promise<boolean> {
     const st = await this.loadState();
     const found = findRowIn(st, id);
     if (!found) return false;
-    if (!applyBundleMetadata(found.row, bundle, this.log)) return false;
+    const rows = allRowsOf(st);
+    const next = { ...found.row };
+    applyBundleMetadata(next, bundle, noopLogger);
+    const withheld =
+      bundle.oauthAccount !== undefined &&
+      (await this.pairObjection(
+        rows,
+        rows.map((r) => (r.id === id ? next : r)),
+      )) !== undefined;
+    const applied = withheld ? { claudeAiOauth: bundle.claudeAiOauth } : bundle;
+    if (!applyBundleMetadata(found.row, applied, this.log)) return false;
     found.row.updatedAtMs = this.clock();
     if (found.reserved) await this.saveRules(st);
     else await this.saveShared(st);
