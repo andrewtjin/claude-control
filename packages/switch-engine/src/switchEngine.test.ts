@@ -2259,3 +2259,124 @@ describe('an add that would first store one account in two organizations', () =>
     expect(blocker).not.toHaveBeenCalled();
   });
 });
+
+describe('a vault holding no account in two organizations behaves as before', () => {
+  it('adopts a rotated live token when the bundle has no identity block and the live login none', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount(
+      'work',
+      { claudeAiOauth: oauth('OLD', NOW + HOUR) },
+      { identity: { accountUuid: 'uuid-me', emailAddress: 'me@example.com' } },
+    );
+    await h.vault.setActive(work.id);
+    await h.credStore.writeLiveCredentials(oauth('ROTATED', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('ROTATED');
+  });
+
+  it('adopts the rotation that follows a re-login whose exchange named nobody', async () => {
+    const silent: ExchangeFn = () =>
+      Promise.resolve({ claudeAiOauth: oauth('REAUTHED', NOW + 2 * HOUR) });
+    const h = await harness(undefined, silent);
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: me(),
+    });
+    await h.engine.activate(work.id);
+    await h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' });
+    expect((await h.vault.readBundle(work.id)).oauthAccount).toBeUndefined();
+    expect(await h.credStore.readOauthAccount()).toBeUndefined();
+    await h.credStore.writeLiveCredentials(oauth('ROTATED', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('ROTATED');
+  });
+
+  async function keychainRelogin(h: Harness, accountId: string, block: OauthAccount) {
+    await h.credStore.writeLiveCredentials(oauth('PRIOR', NOW + HOUR));
+    const prior = await h.engine.readLiveOauth();
+    const dir = join(h.paths.claudeDir, '..', 'kc-relogin');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: block }));
+    await h.credStore.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+    return h.engine.reloginFromKeychainDelta(accountId, dir, prior).then(
+      () => 'accepted',
+      (e: unknown) => `refused: ${(e as Error).message}`,
+    );
+  }
+
+  it('accepts a keychain re-login whose block names only a renamed address', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: me(),
+    });
+    expect(await keychainRelogin(h, work.id, { emailAddress: 'renamed@example.com' })).toBe(
+      'accepted',
+    );
+  });
+
+  it('accepts a keychain re-login of a row with no account id, for the full block of a renamed address', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: { emailAddress: 'me@example.com' },
+    });
+    expect(
+      await keychainRelogin(h, work.id, {
+        accountUuid: 'uuid-me',
+        emailAddress: 'renamed@example.com',
+      }),
+    ).toBe('accepted');
+  });
+});
+
+describe('a row cctl made live, beside another organization of its account', () => {
+  it('has its rotations adopted though its bundle names no organization', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount(
+      'work',
+      { claudeAiOauth: oauth('OLD', NOW + HOUR), oauthAccount: me() },
+      { identity: me('org-a') },
+    );
+    await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+    await h.engine.activate(work.id);
+    expect(await h.credStore.readOauthAccount()).toEqual(me('org-a'));
+    await h.credStore.writeLiveCredentials(oauth('ROTATED', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect(await h.engine.getActiveId()).toBe(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('ROTATED');
+  });
+});
+
+describe('a re-login that would first store one account in two organizations', () => {
+  it('asks the pair check first, and a refusal changes nothing', async () => {
+    let asked = 0;
+    const h = await harness();
+    const engine = new SwitchEngine({
+      paths: h.paths,
+      protector: new InsecurePassthroughProtector(),
+      clock: () => NOW,
+      lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      exchange: () =>
+        Promise.resolve({
+          claudeAiOauth: oauth('NEW', NOW + 10 * HOUR),
+          oauthAccount: me('org-b'),
+        }),
+      pairBlocker: () => {
+        asked += 1;
+        return Promise.resolve('an older cctl would next read this vault');
+      },
+    });
+    await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+    const legacy = await h.vault.addAccount('legacy', {
+      claudeAiOauth: oauth('L', NOW + HOUR),
+      oauthAccount: { emailAddress: 'me@example.com' },
+    });
+    await expect(
+      engine.reauthenticate(legacy.id, { code: 'c', state: 's', verifier: 'v' }),
+    ).rejects.toMatchObject({ code: 'pair_blocked' });
+    expect(asked).toBe(1);
+    expect(await h.vault.getAccount(legacy.id)).not.toHaveProperty('organizationUuid');
+    expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('L');
+  });
+});

@@ -32,6 +32,16 @@ describe('sharedPoolNote', () => {
     );
   });
 
+  it('does not take two empty organization ids for one organization', () => {
+    const seat = row('s', 'work', {
+      subscriptionType: 'team',
+      accountUuid: 'acct-1',
+      organizationUuid: '',
+    });
+    const other = row('p', 'personal', { accountUuid: 'acct-2', organizationUuid: '' });
+    expect(sharedPoolNote(seat, [seat, other])).toContain('is an organization seat');
+  });
+
   it('treats an enterprise seat the same way', () => {
     const seat = row('s', 'work', { subscriptionType: 'enterprise' });
     expect(sharedPoolNote(seat, [row('p', 'personal'), seat])).toContain(

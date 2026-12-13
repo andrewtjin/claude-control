@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -827,6 +828,47 @@ function orgBundle(access: string, organization: string | undefined): Credential
     },
   };
 }
+
+describe('a bundle write that would first store one account in two organizations', () => {
+  it('asks the pair check before writing, and a refusal changes nothing', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ce-vault-'));
+    dirs.push(dir);
+    let asked = 0;
+    const v = new Vault(
+      join(dir, 'vault'),
+      new InsecurePassthroughProtector(),
+      () => 1000,
+      noopLogger,
+      process.platform,
+      () => {
+        asked += 1;
+        return Promise.resolve('an older cctl would next read this vault');
+      },
+    );
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    const legacy = await v.addAccount('legacy', {
+      claudeAiOauth: { accessToken: 'l', refreshToken: 'r-l', expiresAt: 999 },
+      oauthAccount: { emailAddress: 'me@example.com' },
+    });
+    await expect(v.writeBundle(legacy.id, orgBundle('l2', 'org-b'))).rejects.toMatchObject({
+      code: 'pair_blocked',
+    });
+    expect(asked).toBe(1);
+    expect((await v.getAccount(legacy.id))?.accountUuid).toBeUndefined();
+    expect((await v.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('l');
+    expect(existsSync(join(dir, 'vault', 'groups.json'))).toBe(false);
+  });
+});
+
+describe('the refusal of an add whose stored row records no organization', () => {
+  it('points at the relogin alone, not at choosing another organization', async () => {
+    const v = await vault();
+    await v.addAccount('work', orgBundle('w', undefined));
+    const err = await v.addAccount('personal', orgBundle('p', 'org-b')).catch((e: unknown) => e);
+    expect((err as Error).message).toContain('records no organization');
+    expect((err as Error).message).not.toContain('choose that organization on the sign-in page');
+  });
+});
 
 describe('a bundle write whose identity block carries an empty id', () => {
   it("leaves the row's account id alone", async () => {
