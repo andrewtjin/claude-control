@@ -1,11 +1,12 @@
-import { loginsMatching, type StoredAccount } from '@claude-control/switch-engine';
+import { loginsMatching, nonEmptyText, type StoredAccount } from '@claude-control/switch-engine';
 import { sanitizeForTerminal } from './ansi.js';
 import { shellQuote } from './folderRender.js';
 
 const ORGANIZATION_PLANS = new Set(['team', 'enterprise']);
 
 function sameOrganization(a: StoredAccount, b: StoredAccount): boolean {
-  return a.organizationUuid !== undefined && a.organizationUuid === b.organizationUuid;
+  const organization = nonEmptyText(a.organizationUuid);
+  return organization !== undefined && organization === nonEmptyText(b.organizationUuid);
 }
 
 // `rows` is every stored account, reserved included; a hop is only costly across organizations.
