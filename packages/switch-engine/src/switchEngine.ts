@@ -1128,6 +1128,20 @@ function otherLoginOfAccount(
   return loginsMatching(rows, { accountUuid: login.accountUuid }).find((r) => r.id !== rowId);
 }
 
+// A bundle's block judges its login as it always did, unless another stored row may be its account.
+function judgedLogin(
+  rows: readonly StoredAccount[],
+  rowId: string,
+  block: OauthAccount | undefined,
+): { login: LoginRef | undefined; sibling: boolean } {
+  const recorded = rowLogin(
+    rows.find((r) => r.id === rowId),
+    block,
+  );
+  const sibling = otherLoginOfAccount(rows, rowId, recorded) !== undefined;
+  return { login: sibling ? recorded : block, sibling };
+}
+
 // Why a login of `existing`'s own account is still not `existing`'s, as a refusal clause.
 function organizationRefusal(
   existing: StoredAccount,
@@ -8583,14 +8597,10 @@ export class SwitchEngine {
     const live = await rt.credStore.readLiveCredentials();
     const liveIdentity = await rt.credStore.readOauthAccount();
     const rows = await this.vault.listAllAccounts();
-    const targetLogin = rowLogin(
-      rows.find((r) => r.id === pending.targetId),
-      target?.oauthAccount,
-    );
-    const identityIsTargets =
-      compareLogins(targetLogin, liveIdentity) === 'same' ||
-      (mayBeSameLogin(targetLogin, liveIdentity) &&
-        otherLoginOfAccount(rows, pending.targetId, targetLogin) === undefined);
+    const targetLogin = judgedLogin(rows, pending.targetId, target?.oauthAccount);
+    const identityIsTargets = targetLogin.sibling
+      ? compareLogins(targetLogin.login, liveIdentity) === 'same'
+      : mayBeSameLogin(targetLogin.login, liveIdentity);
     const mayForward = mode === 'recover' && candidacy.ok;
     if (!candidacy.ok) {
       this.log.warn(
@@ -8817,17 +8827,14 @@ export class SwitchEngine {
     // would corrupt both the bundle and every usage-attribution row keyed to it. Unprovable
     // (either side missing a uuid) falls through to the token comparison, as before.
     const rows = await this.vault.listAllAccounts();
-    const prevLogin = rowLogin(
-      rows.find((r) => r.id === prevActiveId),
-      prevBundle.oauthAccount,
-    );
+    const { login: prevLogin, sibling } = judgedLogin(rows, prevActiveId, prevBundle.oauthAccount);
+    const proven = sibling
+      ? compareLogins(prevLogin, liveOauthAccount) === 'same'
+      : mayBeSameLogin(prevLogin, liveOauthAccount);
     if (isOtherLogin(prevLogin, liveOauthAccount)) {
       return { kind: 'refused', reason: 'the live login is another account', silent: true };
     }
-    if (
-      compareLogins(prevLogin, liveOauthAccount) !== 'same' &&
-      otherLoginOfAccount(rows, prevActiveId, prevLogin) !== undefined
-    ) {
+    if (sibling && !proven) {
       return {
         kind: 'refused',
         reason: 'the live login may be another login of the account',
@@ -8849,7 +8856,7 @@ export class SwitchEngine {
     // Ownership guards, run only now that a write is otherwise decided (they are the expensive part).
     const refusal = await this.adoptionRefusal(
       prevActiveId,
-      prevLogin.accountUuid !== undefined,
+      prevLogin?.accountUuid !== undefined,
       liveNow,
       liveOauthAccount,
     );
@@ -8862,8 +8869,7 @@ export class SwitchEngine {
     // downstream attribution check keys on. Adoption exists to save a rotated TOKEN, so it has no
     // business re-identifying the account it saves it into; when neither side has a block the
     // write carries none rather than inventing one.
-    const provenLive =
-      compareLogins(prevLogin, liveOauthAccount) === 'same' ? liveOauthAccount : undefined;
+    const provenLive = proven ? liveOauthAccount : undefined;
     return { kind: 'adopt', oauthAccount: provenLive ?? prevBundle.oauthAccount };
   }
 
