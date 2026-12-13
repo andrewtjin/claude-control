@@ -7710,7 +7710,9 @@ export class SwitchEngine {
       try {
         await this.setAsideTornCredentials(rt);
         await credStore.writeLiveCredentials(bundle.claudeAiOauth);
-        if (!keepLiveIdentity) await this.writeLiveIdentity(bundle.oauthAccount, credStore);
+        if (!keepLiveIdentity) {
+          await this.writeLiveIdentity(bundle.oauthAccount, credStore, existing.id);
+        }
         const check = await credStore.readLiveCredentials();
         healedLiveLogin = check?.accessToken === bundle.claudeAiOauth.accessToken;
       } catch (err) {
@@ -8132,7 +8134,7 @@ export class SwitchEngine {
       await rt.credStore.writeLiveCredentials(bundle.claudeAiOauth);
       this.fault('activate:after-credentials-write');
       writing = this.liveFileOf(rt, 'identity');
-      await this.writeLiveIdentity(bundle.oauthAccount, rt.credStore);
+      await this.writeLiveIdentity(bundle.oauthAccount, rt.credStore, targetId);
       writing = join(rt.stateDir, '.switch-intent.json');
       await rt.intent.write(intentAt('written'));
       recorded = 'written';
@@ -8616,7 +8618,11 @@ export class SwitchEngine {
         // Finishing needs the identity write; undoing, with the previous identity still in place,
         // needs only the credentials. Both leave the live files naming one account. Only this write
         // falls back: past it, a failed commit is the registry's, which undoing cannot fix.
-        const identityLanded = await this.writeLiveIdentity(target.oauthAccount, rt.credStore).then(
+        const identityLanded = await this.writeLiveIdentity(
+          target.oauthAccount,
+          rt.credStore,
+          pending.targetId,
+        ).then(
           () => true,
           (err: unknown) => {
             this.log.info(
@@ -9086,9 +9092,24 @@ export class SwitchEngine {
   private async writeLiveIdentity(
     oauthAccount: OauthAccount | undefined,
     credStore: CredentialStore,
+    accountId?: string,
   ): Promise<void> {
-    if (oauthAccount) await credStore.writeOauthAccount(oauthAccount);
-    else await credStore.clearOauthAccount();
+    if (!oauthAccount) {
+      await credStore.clearOauthAccount();
+      return;
+    }
+    // Ids the row records but its block lacks go live too, so a sibling's row is never mistaken for it.
+    const row = accountId === undefined ? undefined : await this.vault.getAccount(accountId);
+    await credStore.writeOauthAccount({
+      ...oauthAccount,
+      ...(nonEmptyText(oauthAccount.accountUuid) === undefined && row?.accountUuid !== undefined
+        ? { accountUuid: row.accountUuid }
+        : {}),
+      ...(nonEmptyText(oauthAccount.organizationUuid) === undefined &&
+      row?.organizationUuid !== undefined
+        ? { organizationUuid: row.organizationUuid }
+        : {}),
+    });
   }
 
   /** Clear a slot's intent and rollback snapshot together — the switch is finished either way. */
