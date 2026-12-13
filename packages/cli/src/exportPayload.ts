@@ -113,13 +113,13 @@ function memberRef(
   account: Pick<AccountView, 'accountUuid' | 'organizationUuid' | 'label'>,
   all: readonly Pick<AccountView, 'accountUuid' | 'organizationUuid'>[],
 ): string {
+  const twice = holdsAccountInTwoOrganizations(
+    loginsMatching(all, { accountUuid: account.accountUuid }),
+  );
   if (account.accountUuid === undefined) return account.label;
-  if (!holdsAccountInTwoOrganizations(loginsMatching(all, { accountUuid: account.accountUuid }))) {
-    return account.accountUuid;
-  }
-  return account.organizationUuid === undefined
-    ? account.label
-    : `${account.accountUuid}/${account.organizationUuid}`;
+  if (twice && account.organizationUuid === undefined) return account.label;
+  // eslint-disable-next-line local/login-id-reads -- the ref is the id itself, written to the file
+  return twice ? `${account.accountUuid}/${account.organizationUuid}` : account.accountUuid;
 }
 
 // `<account>/<organization>` when the exporting machine holds the account twice, else `<account>`.
@@ -209,11 +209,13 @@ export function loginOf(entry: ExportedAccount): {
   organizationUuid?: string;
 } {
   const block = entry.bundle?.oauthAccount;
-  const accountUuid = entry.accountUuid ?? nonEmptyText(block?.accountUuid);
-  const organizationUuid = entry.organizationUuid ?? nonEmptyText(block?.organizationUuid);
+  const login = {
+    accountUuid: entry.accountUuid ?? nonEmptyText(block?.accountUuid),
+    organizationUuid: entry.organizationUuid ?? nonEmptyText(block?.organizationUuid),
+  };
   return {
-    ...(accountUuid !== undefined ? { accountUuid } : {}),
-    ...(organizationUuid !== undefined ? { organizationUuid } : {}),
+    ...(login.accountUuid !== undefined ? { accountUuid: login.accountUuid } : {}),
+    ...(login.organizationUuid !== undefined ? { organizationUuid: login.organizationUuid } : {}),
   };
 }
 
@@ -407,6 +409,7 @@ function parsePlan(value: unknown, where: string): AccountPlanFacts {
 function parseAccount(value: unknown, i: number): ExportedAccount {
   const where = `accounts[${i}]`;
   const o = obj(value, where);
+  // eslint-disable-next-line local/login-id-reads -- parsing the file's own entry
   const accountUuid = nonEmptyText(optPlain(o['accountUuid'], `${where}.accountUuid`));
   const emailAddress = optPlain(o['emailAddress'], `${where}.emailAddress`);
   const organizationUuid = nonEmptyText(
@@ -433,13 +436,12 @@ function parseAccount(value: unknown, i: number): ExportedAccount {
     };
     if (b['oauthAccount'] !== undefined) {
       bundle.oauthAccount = parseIdentity(b['oauthAccount'], `${where}.bundle.oauthAccount`);
-      const bundleUuid = bundle.oauthAccount.accountUuid;
       const bundleEmail = bundle.oauthAccount.emailAddress;
       const otherLogin =
-        accountUuid !== undefined && typeof bundleUuid === 'string'
+        accountUuid !== undefined && typeof bundle.oauthAccount.accountUuid === 'string'
           ? !mayBeSameLogin({ accountUuid, organizationUuid }, bundle.oauthAccount)
           : accountUuid === undefined &&
-            typeof bundleUuid !== 'string' &&
+            typeof bundle.oauthAccount.accountUuid !== 'string' &&
             emailAddress !== undefined &&
             typeof bundleEmail === 'string' &&
             bundleEmail.toLowerCase() !== emailAddress.toLowerCase();
@@ -531,6 +533,7 @@ export function parseExportPayload(text: string): ExportPayload {
       ids.add(a.id);
     }
   }
+  // eslint-disable-next-line local/login-id-reads -- named in the refusal
   const twice = duplicateLogins(accounts.map(loginOf))[0]?.[0]?.accountUuid;
   if (twice !== undefined) bad(`the login ${sanitizeTerminalText(twice)} is listed twice`);
   const rules = arr(o['rules'], 'rules', PAYLOAD_LIMITS.rules).map(parseRule);

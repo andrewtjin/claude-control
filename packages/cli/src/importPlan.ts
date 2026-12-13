@@ -23,6 +23,7 @@ import {
   importIdentityRefusal,
   isOtherLogin,
   loginsMatching,
+  nonEmptyText,
   sanitizeTerminalText,
   shellQuoteArg,
   type AccountView,
@@ -581,12 +582,14 @@ function newLoginOf(
 ): { accountUuid: string; organizationUuid?: string } | undefined {
   if (step.kind !== 'replace' || step.existing.accountUuid !== undefined) return undefined;
   const block = input.payload.accounts[step.entry]!.bundle?.oauthAccount;
-  const login = block?.accountUuid;
-  if (typeof login !== 'string' || login === '') return undefined;
-  const organization = block?.organizationUuid;
+  const login = {
+    accountUuid: nonEmptyText(block?.accountUuid),
+    organizationUuid: nonEmptyText(block?.organizationUuid),
+  };
+  if (login.accountUuid === undefined) return undefined;
   return {
-    accountUuid: login,
-    ...(typeof organization === 'string' ? { organizationUuid: organization } : {}),
+    accountUuid: login.accountUuid,
+    ...(login.organizationUuid !== undefined ? { organizationUuid: login.organizationUuid } : {}),
   };
 }
 

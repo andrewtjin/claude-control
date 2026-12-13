@@ -78,6 +78,7 @@ export function snapshotIdentityKey(value: string): string {
 function identityOf(a: StoredAccount): FolderBindingSnapshotIdentity {
   return {
     label: a.label,
+    // eslint-disable-next-line local/login-id-reads -- hashed into the guard snapshot's identity key
     ...(a.accountUuid !== undefined ? { accountKey: snapshotIdentityKey(a.accountUuid) } : {}),
     ...(a.organizationUuid !== undefined
       ? { organizationKey: snapshotIdentityKey(a.organizationUuid) }

@@ -1170,9 +1170,8 @@ function reloginIdentityRefusal(
   if (reported === undefined) return undefined;
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(reported[key]);
 
-  const storedUuid = existing.accountUuid;
   const claimedUuid = claimed('accountUuid');
-  if (storedUuid !== undefined && claimedUuid !== undefined) {
+  if (existing.accountUuid !== undefined && claimedUuid !== undefined) {
     if (!isOtherLogin(existing, reported)) return undefined;
     return `is a different account (${claimed('emailAddress') ?? claimedUuid}) than "${existing.label}"`;
   }
@@ -1192,7 +1191,7 @@ function reloginIdentityRefusal(
   }
   // A row WITH a uuid has been checked as far as a partial identity allows: it contradicts
   // nothing this account knows about itself, so it is written.
-  if (storedUuid !== undefined) return undefined;
+  if (existing.accountUuid !== undefined) return undefined;
 
   const unanswered = IDENTITY_ANCHORS.filter(
     (key) => existing[key] !== undefined && claimed(key) === undefined,
@@ -5431,7 +5430,7 @@ export class SwitchEngine {
     if (!live) return { id: null, hasCreds: false };
     const refreshPrint = tokenPrints(live).refresh;
     const oauth = await credStore.readOauthAccount().catch(() => undefined);
-    const uuid = anchorValue(oauth?.accountUuid);
+    const liveLogin = { accountUuid: nonEmptyText(oauth?.accountUuid) };
     const named = findLogin(allRows, oauth);
     const holders = stored.holdersOf(live);
     const notTheBlocks = (id: string): boolean =>
@@ -5444,7 +5443,7 @@ export class SwitchEngine {
     }
     if (holders.length > 1) {
       const contradicted =
-        uuid !== undefined && (named !== undefined || holders.some(notTheBlocks));
+        liveLogin.accountUuid !== undefined && (named !== undefined || holders.some(notTheBlocks));
       return {
         id: null,
         hasCreds: true,
@@ -5454,7 +5453,9 @@ export class SwitchEngine {
               ambiguous: {
                 holders,
                 identityId: named?.id ?? null,
-                ...(uuid !== undefined ? { identityUuid: uuid } : {}),
+                ...(liveLogin.accountUuid !== undefined
+                  ? { identityUuid: liveLogin.accountUuid }
+                  : {}),
               },
             }
           : {}),
@@ -5462,18 +5463,19 @@ export class SwitchEngine {
     }
     if (holders.length === 1) {
       const owner = holders[0]!;
-      const contradicted = uuid !== undefined && (named !== undefined || notTheBlocks(owner));
+      const contradicted =
+        liveLogin.accountUuid !== undefined && (named !== undefined || notTheBlocks(owner));
       if (!contradicted) return { id: owner, hasCreds: true, refreshPrint };
       return {
         id: owner,
         hasCreds: true,
         refreshPrint,
-        mismatch: { identityId: named?.id ?? null, identityUuid: uuid },
+        mismatch: { identityId: named?.id ?? null, identityUuid: liveLogin.accountUuid! },
       };
     }
     if (named !== undefined) return { id: named.id, hasCreds: true, refreshPrint };
-    if (uuid !== undefined && loginsMatching(allRows, oauth).length === 0) {
-      return { id: null, hasCreds: true, refreshPrint, foreignUuid: uuid };
+    if (liveLogin.accountUuid !== undefined && loginsMatching(allRows, oauth).length === 0) {
+      return { id: null, hasCreds: true, refreshPrint, foreignUuid: liveLogin.accountUuid };
     }
     // Credentials with no identity block name nobody we can attribute — not a violation we can act on.
     return { id: null, hasCreds: true, refreshPrint };
@@ -7204,8 +7206,7 @@ export class SwitchEngine {
     // this is a read path callers hit on every listing and poll cycle. For a rule slot the block
     // read is the profile's own `.claude.json`, so each slot reconciles against ITS OWN identity.
     const live = await rt.credStore.readOauthAccount().catch(() => undefined);
-    const liveUuid = live?.accountUuid;
-    if (liveUuid === undefined) return registryId;
+    if (live?.accountUuid === undefined) return registryId;
     // Only this slot's candidates are recognized in it: a rule slot recognizes any stored account, global
     // against the shared pool. A uuid that matches no candidate is a login this slot never owned.
     if (loginsMatching(candidates, live).some((m) => m.id === registryId)) return registryId;
@@ -8817,7 +8818,6 @@ export class SwitchEngine {
       rows.find((r) => r.id === prevActiveId),
       prevBundle.oauthAccount,
     );
-    const prevUuid = prevLogin.accountUuid;
     if (isOtherLogin(prevLogin, liveOauthAccount)) {
       return { kind: 'refused', reason: 'the live login is another account', silent: true };
     }
@@ -8844,7 +8844,12 @@ export class SwitchEngine {
     if (liveNow.expiresAt <= prevBundle.claudeAiOauth.expiresAt) return { kind: 'stale' };
 
     // Ownership guards, run only now that a write is otherwise decided (they are the expensive part).
-    const refusal = await this.adoptionRefusal(prevActiveId, prevUuid, liveNow, liveOauthAccount);
+    const refusal = await this.adoptionRefusal(
+      prevActiveId,
+      prevLogin.accountUuid !== undefined,
+      liveNow,
+      liveOauthAccount,
+    );
     if (refusal !== undefined) return { kind: 'refused', reason: refusal, silent: false };
 
     // Identity precedence: the live block goes into this account's bundle only when it PROVABLY
@@ -8970,11 +8975,11 @@ export class SwitchEngine {
    */
   private async adoptionRefusal(
     prevActiveId: string,
-    prevUuid: string | undefined,
+    prevNamesLogin: boolean,
     liveNow: ClaudeOauth,
     liveOauthAccount: OauthAccount | undefined,
   ): Promise<string | undefined> {
-    if (prevUuid !== undefined && liveOauthAccount === undefined) {
+    if (prevNamesLogin && liveOauthAccount === undefined) {
       return "the live login names no account, so its token cannot be shown to be this account's";
     }
     const others = (await this.vault.readStoredTokens())

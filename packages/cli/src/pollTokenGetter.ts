@@ -131,6 +131,7 @@ class IdentityMismatchError extends Error {}
 
 // Two logins of one account differ only by organization, so that is what a mismatch names.
 function describeLogin(login: LoginRef | undefined, other: LoginRef | undefined): string {
+  // eslint-disable-next-line local/login-id-reads -- the id is shown in the quarantine reason
   const account = String(login?.accountUuid);
   return isOtherLogin({ accountUuid: login?.accountUuid }, { accountUuid: other?.accountUuid })
     ? account

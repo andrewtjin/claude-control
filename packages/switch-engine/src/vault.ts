@@ -935,6 +935,7 @@ function validateLegacyGroups(
       // Rows predating metadata capture carry no accountUuid; those have nothing to compare.
       if (seenLogins.some((seen) => mayBeSameLogin(seen, member))) {
         throw new VaultError(
+          // eslint-disable-next-line local/login-id-reads -- named in the refusal
           `account login ${String(member.accountUuid)} appears in more than one group`,
         );
       }
@@ -1130,8 +1131,8 @@ function asString(value: unknown): string | undefined {
  *  Whether the block may be believed AT ALL is decided once, before any of these run — see
  *  `identityMatches`. Past that gate a changed value is a legitimately changed fact, not an
  *  intruder, so it is applied. Returns whether the row changed. */
-function setIfPresent(account: StoredAccount, key: IdentityKey, value: unknown): boolean {
-  const next = nonEmptyText(value);
+function setIfPresent(account: StoredAccount, key: IdentityKey, block: OauthAccount): boolean {
+  const next = nonEmptyText(block[key]);
   if (next === undefined || account[key] === next) return false;
   account[key] = next;
   return true;
@@ -1208,9 +1209,9 @@ function applyBundleMetadata(
 
   if (acct === undefined) return changed;
 
-  changed = setIfPresent(account, 'accountUuid', acct.accountUuid) || changed;
-  changed = setIfPresent(account, 'emailAddress', acct.emailAddress) || changed;
-  changed = setIfPresent(account, 'organizationUuid', acct.organizationUuid) || changed;
+  changed = setIfPresent(account, 'accountUuid', acct) || changed;
+  changed = setIfPresent(account, 'emailAddress', acct) || changed;
+  changed = setIfPresent(account, 'organizationUuid', acct) || changed;
   changed =
     setOrDelete(account, 'organizationRateLimitTier', acct.organizationRateLimitTier) || changed;
   changed = setOrDelete(account, 'billingType', acct.billingType) || changed;
