@@ -2329,7 +2329,7 @@ export class Vault {
       throw new VaultError(
         `this login is account ${row.id} ("${row.label}"), which is already stored${clause}; run ` +
           `\`cctl accounts relogin ${shellQuoteArg(row.label, this.platform)}\` to refresh it ` +
-          `instead of adding a duplicate; ${OTHER_ORGANIZATION_REMEDY}`,
+          `instead of adding a duplicate${clause === '' ? `; ${OTHER_ORGANIZATION_REMEDY}` : ''}`,
         { code: 'login_stored' },
       );
     }
@@ -2392,7 +2392,8 @@ export class Vault {
     if (!stored) await this.refuseFormingPair(allRows, [...allRows, identity]);
     if (stored) {
       throw new VaultError(
-        `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored${stored.clause}; ${OTHER_ORGANIZATION_REMEDY}`,
+        `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored` +
+          (stored.clause === '' ? `; ${OTHER_ORGANIZATION_REMEDY}` : stored.clause),
       );
     }
     const now = this.clock();
