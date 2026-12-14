@@ -32,6 +32,7 @@ import {
   SNAPSHOT_IDENTITY_KEY_PREFIX,
 } from '@claude-control/switch-engine';
 import { bindTokensDir } from './bindToken.js';
+import type { HookCommand } from './hookInstaller.js';
 
 /** Where the guard remembers the sessions it has already shown its one-time notice in: one empty
  *  file per session id, beside the snapshot (derived from the snapshot path alone, like the tokens
@@ -53,16 +54,9 @@ export function bindGuardPath(dataDir: string): string {
  *  UserPromptSubmit group. */
 export const BIND_GUARD_MARKER = 'bind-guard.cjs';
 
-/**
- * The hook command Claude Code runs for the guard: node executing the guard script. Quoted exactly
- * like the forwarder command (each path in its own double quotes) so a space in either path is
- * safe. The snapshot path is baked INTO the script (see {@link generateBindGuardSource}), not
- * passed as an argument, so the command stays a bare `node <script>` and the script is fully
- * self-describing.
- */
-export function buildBindGuardCommand(opts: { guardPath: string; nodePath?: string }): string {
-  const nodePath = opts.nodePath ?? process.execPath;
-  return `"${nodePath}" "${opts.guardPath}"`;
+// Exec form like the forwarder; the snapshot path is baked into the script, its only argument.
+export function buildBindGuardCommand(opts: { guardPath: string; nodePath?: string }): HookCommand {
+  return { command: opts.nodePath ?? process.execPath, args: [opts.guardPath] };
 }
 
 /**

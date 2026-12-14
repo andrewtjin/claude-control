@@ -1416,6 +1416,11 @@ Every setting has a short alias for the command line (case and `-`/`_` do not ma
 | `auto-continue-max` | `CCTL_AUTO_CONTINUE_MAX`                 | count                 |
 | `bind-enforce`      | `CCTL_BIND_ENFORCE`                      | block / warn / off    |
 
+`command-output` and `waiting-cards` are off by default. Each needs a Claude Code hook
+that starts a process every time it fires (`command-output` after every tool call), so
+the daemon installs that hook only while the setting is on. Sessions started after
+the restart pick up the change.
+
 A missing, corrupt, or wrong-shaped file is ignored rather than being a startup
 error, so a typo costs you the override, never the daemon (`cctl settings set` will
 refuse to overwrite a corrupt file rather than destroy it). Do not confuse it with

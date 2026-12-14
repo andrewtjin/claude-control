@@ -10,6 +10,7 @@ import {
   removeBindGuard,
   uninstallHooks,
   buildDaemonHookSpecs,
+  isBindGuardInSettingsText,
   type HookCommandSpec,
 } from './hookInstaller.js';
 import { BIND_GUARD_MARKER, bindGuardPath, buildBindGuardCommand } from './bindGuard.js';
@@ -18,6 +19,10 @@ import { ensureGroupProfile } from '@claude-control/switch-engine';
 
 async function readJson(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, 'utf8'));
+}
+
+function runs(hook: { command?: string; args?: string[] }): string {
+  return [hook.command ?? '', ...(hook.args ?? [])].join(' ');
 }
 
 describe('installHooks', () => {
@@ -92,7 +97,7 @@ describe('installHooks', () => {
     const settings = (await readJson(settingsPath)) as {
       hooks: { Stop: { hooks: { command: string }[] }[] };
     };
-    const allCommands = settings.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command));
+    const allCommands = settings.hooks.Stop.flatMap((g) => g.hooks.map(runs));
     expect(allCommands).toContain('some-other-tool --notify');
     expect(allCommands).toContain('our-command');
   });
@@ -173,7 +178,7 @@ describe('installHooks', () => {
     const commandsFor = (settings: unknown, event: string): string[] => {
       const groups = (settings as { hooks: Record<string, { hooks: { command: string }[] }[]> })
         .hooks[event];
-      return (groups ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+      return (groups ?? []).flatMap((g) => g.hooks.map(runs));
     };
 
     it('a restart with a new port REPLACES the previous entry instead of appending', async () => {
@@ -203,7 +208,7 @@ describe('installHooks', () => {
       await installHooks({ settingsPath, hooks: specs, ownedCommandMarker: MARKER });
       const settings = await readJson(settingsPath);
       const stopSpec = specs.find((s) => s.event === 'Stop');
-      expect(commandsFor(settings, 'Stop')).toEqual([stopSpec?.command]);
+      expect(commandsFor(settings, 'Stop')).toEqual([runs(stopSpec ?? {})]);
     });
 
     it('stays idempotent when the port has NOT changed', async () => {
@@ -264,7 +269,7 @@ describe('installHooks', () => {
       expect(commandsFor(settings, 'Stop')).toEqual([ourCommand(2222)]);
     });
 
-    it('leaves events outside the current specs untouched even if they carry the marker', async () => {
+    it('removes our entry from an event the current specs no longer install', async () => {
       await writeFile(
         settingsPath,
         JSON.stringify(
@@ -276,8 +281,8 @@ describe('installHooks', () => {
         ),
       );
       await install(2222); // installs PermissionRequest + Stop only
-      const settings = await readJson(settingsPath);
-      expect(commandsFor(settings, 'Notification')).toEqual([ourCommand(1111)]);
+      const settings = (await readJson(settingsPath)) as { hooks: Record<string, unknown> };
+      expect(settings.hooks).not.toHaveProperty('Notification');
     });
   });
 
@@ -294,7 +299,7 @@ describe('installHooks', () => {
     ]);
   });
 
-  it('installs all six default daemon hook events, including StopFailure', async () => {
+  it('installs the four default daemon hook events, including StopFailure', async () => {
     const specs = buildDaemonHookSpecs({
       secret: 's3cr3t',
       forwarderPath: 'C:\\data\\hook-forward.cjs',
@@ -302,9 +307,7 @@ describe('installHooks', () => {
     await installHooks({ settingsPath, hooks: specs });
     const settings = (await readJson(settingsPath)) as { hooks: Record<string, unknown> };
     expect(Object.keys(settings.hooks).sort()).toEqual([
-      'Notification',
       'PermissionRequest',
-      'PostToolUse',
       'Stop',
       'StopFailure',
       'UserPromptSubmit',
@@ -324,14 +327,8 @@ describe('installHooks', () => {
     const settings = (await readJson(settingsPath)) as {
       hooks: Record<string, { hooks: { command: string }[] }[]>;
     };
-    for (const event of [
-      'PermissionRequest',
-      'Stop',
-      'Notification',
-      'PostToolUse',
-      'UserPromptSubmit',
-    ]) {
-      const commands = settings.hooks[event]?.[0]?.hooks.map((h) => h.command) ?? [];
+    for (const event of ['PermissionRequest', 'Stop', 'StopFailure', 'UserPromptSubmit']) {
+      const commands = settings.hooks[event]?.[0]?.hooks.map(runs) ?? [];
       expect(commands).toHaveLength(1);
       expect(commands[0]).toContain('new-secret');
       expect(commands[0]).not.toContain('old-secret');
@@ -358,7 +355,7 @@ describe('installHooks', () => {
     const settings = (await readJson(settingsPath)) as {
       hooks: { Stop: { hooks: { command: string }[] }[] };
     };
-    const commands = settings.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command));
+    const commands = settings.hooks.Stop.flatMap((g) => g.hooks.map(runs));
     expect(commands).toContain('some-other-tool --notify');
     expect(commands.filter((c) => c.includes('new-secret'))).toHaveLength(1);
     expect(commands.some((c) => c.includes('old-secret'))).toBe(false);
@@ -411,7 +408,7 @@ describe('uninstallHooks', () => {
     // is still our shape in someone else's file.
     // StopFailure joined the default set later than the others and once outlived an uninstall.
     expect(Object.keys(settings.hooks)).toEqual(['Stop']);
-    const stopCommands = (settings.hooks.Stop ?? []).flatMap((g) => g.hooks.map((h) => h.command));
+    const stopCommands = (settings.hooks.Stop ?? []).flatMap((g) => g.hooks.map(runs));
     expect(stopCommands).toEqual(['some-other-tool --notify']);
   });
 
@@ -449,18 +446,18 @@ describe('buildDaemonHookSpecs', () => {
 
   it('builds one spec per default hook event, running the forwarder with the secret header', () => {
     const specs = buildDaemonHookSpecs(base);
-    expect(specs).toHaveLength(6);
     expect(specs.map((s) => s.event).sort()).toEqual([
-      'Notification',
       'PermissionRequest',
-      'PostToolUse',
       'Stop',
       'StopFailure',
       'UserPromptSubmit',
     ]);
     for (const s of specs) {
-      expect(s.command).toContain('"C:\\data dir\\hook-forward.cjs"');
-      expect(s.command).toContain(`--secret-header "${DEFAULT_SECRET_HEADER}: s3cr3t"`);
+      expect(s.args).toEqual([
+        'C:\\data dir\\hook-forward.cjs',
+        '--secret-header',
+        `${DEFAULT_SECRET_HEADER}: s3cr3t`,
+      ]);
     }
   });
 
@@ -470,28 +467,28 @@ describe('buildDaemonHookSpecs', () => {
     const userPromptSubmit = specs.find((s) => s.event === 'UserPromptSubmit');
     expect(userPromptSubmit).toBeDefined();
     expect(userPromptSubmit?.command).toBe(permissionRequest?.command);
+    expect(userPromptSubmit?.args).toEqual(permissionRequest?.args);
     expect(userPromptSubmit?.matcher).toBeUndefined();
   });
 
   it('carries no port — the forwarder discovers the current one at fire time, so the command survives restarts', () => {
     for (const s of buildDaemonHookSpecs(base)) {
-      expect(s.command).not.toMatch(/127\.0\.0\.1|\bcurl\b|:\d{2,5}\//);
+      expect(runs(s)).not.toMatch(/127\.0\.0\.1|\bcurl\b|:\d{2,5}\//);
     }
   });
 
-  it('runs under the daemon’s own node binary by default, quoted (paths may contain spaces)', () => {
-    const specs = buildDaemonHookSpecs(base);
-    for (const s of specs) {
-      expect(s.command.startsWith(`"${process.execPath}" `)).toBe(true);
+  it('runs under the daemon’s own node binary by default', () => {
+    for (const s of buildDaemonHookSpecs(base)) {
+      expect(s.command).toBe(process.execPath);
     }
     const custom = buildDaemonHookSpecs({ ...base, nodePath: 'D:\\other node\\node.exe' });
     for (const s of custom) {
-      expect(s.command.startsWith('"D:\\other node\\node.exe" ')).toBe(true);
+      expect(s.command).toBe('D:\\other node\\node.exe');
     }
   });
 
   it('the PostToolUse spec carries no matcher — the receiver filters, not the hook', () => {
-    const specs = buildDaemonHookSpecs(base);
+    const specs = buildDaemonHookSpecs({ ...base, commandOutputCards: true });
     const postToolUse = specs.find((s) => s.event === 'PostToolUse');
     expect(postToolUse).toBeDefined();
     expect(postToolUse?.matcher).toBeUndefined();
@@ -500,13 +497,15 @@ describe('buildDaemonHookSpecs', () => {
   it('bakes DEFAULT_SECRET_HEADER into every command — the marker daemonRun prunes by', () => {
     const specs = buildDaemonHookSpecs(base);
     for (const s of specs) {
-      expect(s.command).toContain(DEFAULT_SECRET_HEADER);
+      expect(runs(s)).toContain(DEFAULT_SECRET_HEADER);
     }
   });
 
   it('honors custom event names', () => {
     const specs = buildDaemonHookSpecs({
       ...base,
+      commandOutputCards: true,
+      waitingCards: true,
       eventNames: {
         permissionRequest: 'CustomPerm',
         stop: 'CustomStop',
@@ -551,20 +550,20 @@ describe('installBindGuard', () => {
     return groups.flatMap((g: unknown) => {
       const entries = (g as { hooks?: unknown }).hooks;
       return Array.isArray(entries)
-        ? entries.map((h: unknown) => (h as { command?: string }).command ?? '')
+        ? entries.map((h: unknown) => runs(h as { command?: string; args?: string[] }))
         : [];
     });
   }
 
   it('creates settings.json and installs the guard on UserPromptSubmit', async () => {
-    await installBindGuard({ settingsPath, command: guardCmd });
-    expect(upsCommands(await readJson(settingsPath))).toEqual([guardCmd]);
+    await installBindGuard({ settingsPath, hook: guardCmd });
+    expect(upsCommands(await readJson(settingsPath))).toEqual([runs(guardCmd)]);
   });
 
   it('is idempotent: installing twice yields exactly one guard entry', async () => {
-    await installBindGuard({ settingsPath, command: guardCmd });
-    await installBindGuard({ settingsPath, command: guardCmd });
-    expect(upsCommands(await readJson(settingsPath))).toEqual([guardCmd]);
+    await installBindGuard({ settingsPath, hook: guardCmd });
+    await installBindGuard({ settingsPath, hook: guardCmd });
+    expect(upsCommands(await readJson(settingsPath))).toEqual([runs(guardCmd)]);
   });
 
   it('replaces a stale guard generation (different node/script/snapshot path) rather than accumulating', async () => {
@@ -572,10 +571,10 @@ describe('installBindGuard', () => {
       nodePath: '/old/node',
       guardPath: '/old/bind-guard.cjs',
     });
-    await installBindGuard({ settingsPath, command: oldCmd });
-    await installBindGuard({ settingsPath, command: guardCmd });
+    await installBindGuard({ settingsPath, hook: oldCmd });
+    await installBindGuard({ settingsPath, hook: guardCmd });
     // Only the current generation remains — both carry the bind-guard.cjs fingerprint.
-    expect(upsCommands(await readJson(settingsPath))).toEqual([guardCmd]);
+    expect(upsCommands(await readJson(settingsPath))).toEqual([runs(guardCmd)]);
   });
 
   it('upgrade path: adds the guard alongside pre-existing forwarder hooks without evicting them', async () => {
@@ -589,21 +588,23 @@ describe('installBindGuard', () => {
       ],
       ownedCommandMarker: DEFAULT_SECRET_HEADER,
     });
-    await installBindGuard({ settingsPath, command: guardCmd });
+    await installBindGuard({ settingsPath, hook: guardCmd });
     const settings = await readJson(settingsPath);
     // The forwarder AND the guard share the matcher-less UserPromptSubmit group.
-    expect(upsCommands(settings).sort()).toEqual([guardCmd, forwarder].sort());
+    expect(upsCommands(settings).sort()).toEqual([runs(guardCmd), forwarder].sort());
   });
 
   it('a later forwarder re-install does not evict the guard', async () => {
     const forwarder = `"/n" "/data/hook-forward.cjs" --secret-header "${DEFAULT_SECRET_HEADER}: shh"`;
-    await installBindGuard({ settingsPath, command: guardCmd });
+    await installBindGuard({ settingsPath, hook: guardCmd });
     await installHooks({
       settingsPath,
       hooks: [{ event: UPS, command: forwarder }],
       ownedCommandMarker: DEFAULT_SECRET_HEADER,
     });
-    expect(upsCommands(await readJson(settingsPath)).sort()).toEqual([guardCmd, forwarder].sort());
+    expect(upsCommands(await readJson(settingsPath)).sort()).toEqual(
+      [runs(guardCmd), forwarder].sort(),
+    );
   });
 
   it("preserves another tool's UserPromptSubmit hook", async () => {
@@ -613,9 +614,9 @@ describe('installBindGuard', () => {
         hooks: { [UPS]: [{ hooks: [{ type: 'command', command: 'other-tool --x' }] }] },
       }),
     );
-    await installBindGuard({ settingsPath, command: guardCmd });
+    await installBindGuard({ settingsPath, hook: guardCmd });
     expect(upsCommands(await readJson(settingsPath)).sort()).toEqual(
-      [guardCmd, 'other-tool --x'].sort(),
+      [runs(guardCmd), 'other-tool --x'].sort(),
     );
   });
 
@@ -629,7 +630,7 @@ describe('installBindGuard', () => {
             {
               hooks: [
                 { type: 'command', command: forwarder },
-                { type: 'command', command: guardCmd },
+                { type: 'command', ...guardCmd },
                 { type: 'command', command: 'other-tool --x' },
               ],
             },
@@ -667,7 +668,7 @@ describe('ensureBindGuard', () => {
     return groups.flatMap((g: unknown) => {
       const entries = (g as { hooks?: unknown }).hooks;
       return Array.isArray(entries)
-        ? entries.map((h: unknown) => (h as { command?: string }).command ?? '')
+        ? entries.map((h: unknown) => runs(h as { command?: string; args?: string[] }))
         : [];
     });
   }
@@ -694,7 +695,7 @@ describe('ensureBindGuard', () => {
     // The hook entry carries the guard fingerprint that doctor and uninstall recognize.
     const raw = await readFile(settingsPath, 'utf8');
     expect(raw.includes(BIND_GUARD_MARKER)).toBe(true);
-    expect(upsCommands(JSON.parse(raw))).toEqual([buildBindGuardCommand({ guardPath })]);
+    expect(upsCommands(JSON.parse(raw))).toEqual([runs(buildBindGuardCommand({ guardPath }))]);
 
     // The script the command points at was actually written, with the snapshot path baked in —
     // installing the hook without the script would register a command with nothing behind it.
@@ -712,7 +713,7 @@ describe('ensureBindGuard', () => {
     });
     await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true });
     expect(upsCommands(await readJson(settingsPath)).sort()).toEqual(
-      [buildBindGuardCommand({ guardPath }), forwarder].sort(),
+      [runs(buildBindGuardCommand({ guardPath })), forwarder].sort(),
     );
   });
 
@@ -720,7 +721,7 @@ describe('ensureBindGuard', () => {
     await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true });
     await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true });
     expect(upsCommands(await readJson(settingsPath))).toEqual([
-      buildBindGuardCommand({ guardPath }),
+      runs(buildBindGuardCommand({ guardPath })),
     ]);
   });
 
@@ -774,7 +775,7 @@ describe('removeBindGuard', () => {
       settingsPath,
       JSON.stringify({
         hooks: {
-          [UPS]: [{ hooks: [{ type: 'command', command: guardCmd }] }, { matcher: 'x', hooks: [] }],
+          [UPS]: [{ hooks: [{ type: 'command', ...guardCmd }] }, { matcher: 'x', hooks: [] }],
         },
       }),
     );
@@ -855,7 +856,7 @@ describe('ensureBindGuard preserves a foreign look-alike hook', () => {
     return groups.flatMap((g: unknown) => {
       const entries = (g as { hooks?: unknown }).hooks;
       return Array.isArray(entries)
-        ? entries.map((h: unknown) => (h as { command?: string }).command ?? '')
+        ? entries.map((h: unknown) => runs(h as { command?: string; args?: string[] }))
         : [];
     });
   }
@@ -868,7 +869,7 @@ describe('ensureBindGuard preserves a foreign look-alike hook', () => {
     await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true });
     const cmds = upsCommands(await readJson(settingsPath));
     expect(cmds).toContain(FOREIGN);
-    expect(cmds).toContain(buildBindGuardCommand({ guardPath }));
+    expect(cmds).toContain(runs(buildBindGuardCommand({ guardPath })));
   });
 
   it('removes only our guard, leaving the foreign look-alike hook intact', async () => {
@@ -934,7 +935,7 @@ describe('ensureBindGuard propagation into group profiles', () => {
       JSON.stringify({
         hooks: {
           [DEFAULT_HOOK_EVENT_NAMES.userPromptSubmit]: [
-            { hooks: [{ type: 'command', command: buildBindGuardCommand({ guardPath }) }] },
+            { hooks: [{ type: 'command', ...buildBindGuardCommand({ guardPath }) }] },
           ],
         },
       }),
@@ -1083,5 +1084,180 @@ describe('ensureBindGuard propagation into group profiles', () => {
       expect(hasGuard(await readFile(profileSettings, 'utf8'))).toBe(false);
       expect((await readdir(backupDir)).sort()).toEqual(planted);
     });
+  });
+});
+
+// Without Git Bash, Claude Code runs a shell-form hook in PowerShell, which cannot parse quoted paths.
+describe('exec form: our hooks run node with no shell', () => {
+  let dir: string;
+  let settingsPath: string;
+  let guardPath: string;
+  const UPS = DEFAULT_HOOK_EVENT_NAMES.userPromptSubmit;
+  const nodePath = 'C:\\Program Files\\nodejs\\node.exe';
+  const forwarderPath = 'C:\\data dir\\hook-forward.cjs';
+  const snapshotPath = '/data/folder-bindings.json';
+  const forwarder = {
+    type: 'command',
+    command: nodePath,
+    args: [forwarderPath, '--secret-header', `${DEFAULT_SECRET_HEADER}: s3cr3t`],
+  };
+  const specs = () => buildDaemonHookSpecs({ secret: 's3cr3t', forwarderPath, nodePath });
+  const entries = async (event: string): Promise<unknown[]> => {
+    const settings = (await readJson(settingsPath)) as {
+      hooks: Record<string, { hooks: unknown[] }[] | undefined>;
+    };
+    return (settings.hooks[event] ?? []).flatMap((g) => g.hooks);
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'hook-exec-form-'));
+    settingsPath = join(dir, 'settings.json');
+    guardPath = bindGuardPath(dir);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('installs the forwarder as node plus separate arguments', async () => {
+    await installHooks({ settingsPath, hooks: specs() });
+    for (const event of ['PermissionRequest', 'Stop', 'StopFailure', UPS]) {
+      expect(await entries(event)).toEqual([forwarder]);
+    }
+  });
+
+  it('installs the guard as node with the guard script as its only argument', async () => {
+    await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true, nodePath });
+    expect(await entries(UPS)).toEqual([{ type: 'command', command: nodePath, args: [guardPath] }]);
+  });
+
+  it('upgrade: replaces the shell-form forwarder and guard an older cctl wrote', async () => {
+    const oldForwarder = `"${nodePath}" "${forwarderPath}" --secret-header "${DEFAULT_SECRET_HEADER}: s3cr3t"`;
+    const oldGuard = `"${nodePath}" "${guardPath}"`;
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          [UPS]: [
+            {
+              hooks: [
+                { type: 'command', command: oldForwarder },
+                { type: 'command', command: oldGuard },
+              ],
+            },
+          ],
+          Stop: [{ hooks: [{ type: 'command', command: oldForwarder }] }],
+        },
+      }),
+    );
+    await installHooks({ settingsPath, hooks: specs(), ownedCommandMarker: DEFAULT_SECRET_HEADER });
+    await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true, nodePath });
+    const ups = await entries(UPS);
+    expect(ups).toHaveLength(2);
+    expect(ups).toContainEqual(forwarder);
+    expect(ups).toContainEqual({ type: 'command', command: nodePath, args: [guardPath] });
+    expect(await entries('Stop')).toEqual([forwarder]);
+  });
+
+  it('never takes a foreign hook that runs the same node binary for ours', async () => {
+    const foreign = { type: 'command', command: nodePath, args: ['C:\\tools\\notify.js'] };
+    const lookAlike = {
+      type: 'command',
+      command: nodePath,
+      args: ['C:\\tools\\bind-guard.cjs.rc'],
+    };
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          [UPS]: [{ hooks: [foreign, lookAlike] }],
+          Stop: [{ hooks: [foreign] }],
+        },
+      }),
+    );
+    await installHooks({ settingsPath, hooks: specs(), ownedCommandMarker: DEFAULT_SECRET_HEADER });
+    await ensureBindGuard({ settingsPath, guardPath, snapshotPath, hasBindings: true, nodePath });
+    expect(await entries(UPS)).toHaveLength(4);
+    expect(await entries('Stop')).toEqual([foreign, forwarder]);
+
+    await uninstallHooks({ settingsPath });
+    expect(await entries(UPS)).toEqual([foreign, lookAlike]);
+    expect(await entries('Stop')).toEqual([foreign]);
+  });
+
+  it('doctor sees the exec-form guard, and not a look-alike argument', () => {
+    const settingsWith = (args: string[]) =>
+      JSON.stringify({
+        hooks: { [UPS]: [{ hooks: [{ type: 'command', command: nodePath, args }] }] },
+      });
+    expect(isBindGuardInSettingsText(settingsWith([guardPath]))).toBe(true);
+    expect(isBindGuardInSettingsText(settingsWith(['C:\\tools\\bind-guard.cjs.rc']))).toBe(false);
+  });
+});
+
+// Both hooks spawn node on every firing, and send nothing unless their cards are on.
+describe('PostToolUse and Notification install only when their cards are on', () => {
+  let dir: string;
+  let settingsPath: string;
+  const forwarderPath = 'C:\\data dir\\hook-forward.cjs';
+  const base = { secret: 's3cr3t', forwarderPath };
+  const forwarder = {
+    type: 'command',
+    command: process.execPath,
+    args: [forwarderPath, '--secret-header', `${DEFAULT_SECRET_HEADER}: s3cr3t`],
+  };
+  const install = (cards: { commandOutputCards?: boolean; waitingCards?: boolean }) =>
+    installHooks({
+      settingsPath,
+      hooks: buildDaemonHookSpecs({ ...base, ...cards }),
+      ownedCommandMarker: DEFAULT_SECRET_HEADER,
+    });
+  const hooks = async (): Promise<Record<string, { hooks: unknown[] }[]>> =>
+    ((await readJson(settingsPath)) as { hooks: Record<string, { hooks: unknown[] }[]> }).hooks;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'hook-optional-'));
+    settingsPath = join(dir, 'settings.json');
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('installs neither by default', async () => {
+    await install({});
+    const installed = await hooks();
+    expect(installed).not.toHaveProperty('PostToolUse');
+    expect(installed).not.toHaveProperty('Notification');
+  });
+
+  it('installs PostToolUse when command output cards are on, and Notification when waiting cards are on', async () => {
+    await install({ commandOutputCards: true });
+    let installed = await hooks();
+    expect(installed.PostToolUse?.flatMap((g) => g.hooks)).toEqual([forwarder]);
+    expect(installed).not.toHaveProperty('Notification');
+
+    await install({ waitingCards: true });
+    installed = await hooks();
+    expect(installed).not.toHaveProperty('PostToolUse');
+    expect(installed.Notification?.flatMap((g) => g.hooks)).toEqual([forwarder]);
+  });
+
+  it('upgrade: removes both entries an older cctl wrote and keeps a foreign hook beside them', async () => {
+    const oldForwarder = `"${process.execPath}" "${forwarderPath}" --secret-header "${DEFAULT_SECRET_HEADER}: s3cr3t"`;
+    const foreign = { type: 'command', command: 'notify-send done' };
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        hooks: {
+          PostToolUse: [{ hooks: [{ type: 'command', command: oldForwarder }, foreign] }],
+          Notification: [{ hooks: [forwarder] }],
+          Stop: [{ hooks: [{ type: 'command', command: oldForwarder }] }],
+        },
+      }),
+    );
+    await install({});
+    const installed = await hooks();
+    expect(installed.PostToolUse?.flatMap((g) => g.hooks)).toEqual([foreign]);
+    expect(installed).not.toHaveProperty('Notification');
+    expect(installed.Stop?.flatMap((g) => g.hooks)).toEqual([forwarder]);
   });
 });

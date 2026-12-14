@@ -84,17 +84,19 @@ async function writeSettings(
 // Shapes
 // ---------------------------------------------------------------------------
 
-/** One hook we want installed: which event fires it, an optional tool matcher, and the
- *  shell command Claude Code should run. */
-export interface HookCommandSpec {
-  event: string;
-  matcher?: string;
+// With args, Claude Code spawns command directly, with no shell (2.1.139 and later).
+export interface HookCommand {
   command: string;
+  args?: string[];
 }
 
-interface HookEntry {
+export interface HookCommandSpec extends HookCommand {
+  event: string;
+  matcher?: string;
+}
+
+interface HookEntry extends HookCommand {
   type: 'command';
-  command: string;
 }
 
 interface HookGroup {
@@ -110,7 +112,30 @@ function isRecord(value: unknown): value is JsonObject {
 }
 
 function isHookEntry(value: unknown): value is HookEntry {
-  return isRecord(value) && value.type === 'command' && typeof value.command === 'string';
+  return (
+    isRecord(value) &&
+    value.type === 'command' &&
+    typeof value.command === 'string' &&
+    (value.args === undefined ||
+      (Array.isArray(value.args) && value.args.every((a) => typeof a === 'string')))
+  );
+}
+
+function hookText(hook: { command: string; args?: unknown }): string {
+  const args: unknown[] = Array.isArray(hook.args) ? hook.args : [];
+  return [hook.command, ...args].join(' ');
+}
+
+function hookKey(hook: { command: string; args?: unknown }): string {
+  return JSON.stringify([hook.command, hook.args]);
+}
+
+function toEntry(hook: HookCommand): HookEntry {
+  return {
+    type: 'command',
+    command: hook.command,
+    ...(hook.args !== undefined ? { args: hook.args } : {}),
+  };
 }
 
 function isHookGroup(value: unknown): value is HookGroup {
@@ -139,28 +164,27 @@ const MANAGED_HEADER_VALUE = '1';
  *  carries only the secret header — whose NAME is equally unique to us and equally
  *  secret-value-independent. Checking both means uninstall/prune can clean up any mix of
  *  generations, and neither check can ever match another tool's hook. */
-function isOwnedHookCommand(command: string): boolean {
+function isOwnedHookCommand(hook: HookCommand): boolean {
+  const text = hookText(hook);
   return (
-    command.includes(`${MANAGED_HEADER}: ${MANAGED_HEADER_VALUE}`) ||
-    command.includes(DEFAULT_SECRET_HEADER)
+    text.includes(`${MANAGED_HEADER}: ${MANAGED_HEADER_VALUE}`) ||
+    text.includes(DEFAULT_SECRET_HEADER)
   );
 }
 
 /** Recognize the enforcement guard command by its exact installed SHAPE, not by a loose substring.
- *  Every guard command we write is `"<node>" "<guardPath>"` where the quoted script path ends in the
- *  guard filename (see {@link buildBindGuardCommand}); this matches precisely that — two
- *  double-quoted tokens, the second ending `…bind-guard.cjs"`. A bare `command.includes('bind-guard.cjs')`
- *  would also match a foreign hook that merely mentions the name (e.g. `node linter.js --config
- *  bind-guard.cjs.rc`) and silently prune or replace it on install/remove.
  *
  *  This is DELIBERATELY separate from {@link isOwnedHookCommand}: the guard and the forwarder both
  *  live in the shared matcher-less UserPromptSubmit group, and if either counted as "the other's" the
  *  installer's owned-entry prune would evict one when refreshing the other. The forwarder's install
  *  therefore never touches a guard entry (it is not `isOwnedHookCommand`), and the guard's install
  *  never touches a forwarder entry (below). A full `uninstallHooks` removes both. */
-const BIND_GUARD_COMMAND_RE = /^"[^"]+"\s+"[^"]*bind-guard\.cjs"$/;
-function isBindGuardCommand(command: string): boolean {
-  return BIND_GUARD_COMMAND_RE.test(command);
+const SHELL_FORM_GUARD_RE = /^"[^"]+"\s+"[^"]*bind-guard\.cjs"$/;
+const GUARD_SCRIPT_RE = /(^|[\\/])bind-guard\.cjs$/;
+function isBindGuardCommand(hook: HookCommand): boolean {
+  // Releases before exec form wrote a shell line; recognizing it lets an upgrade replace it.
+  if (hook.args === undefined) return SHELL_FORM_GUARD_RE.test(hook.command);
+  return hook.args.length === 1 && GUARD_SCRIPT_RE.test(hook.args[0] ?? '');
 }
 
 // ---------------------------------------------------------------------------
@@ -193,8 +217,7 @@ export async function installHooks(options: InstallHooksOptions): Promise<void> 
   const hooksSection: JsonObject = isRecord(settings.hooks) ? settings.hooks : {};
   settings.hooks = hooksSection;
 
-  // Prune BEFORE merging so a stale generation of our own command (old port) is replaced,
-  // not joined, by the current one. Only events we're installing into are touched.
+  // Prune first: an old generation of ours is replaced, not joined, and leaves events we dropped.
   if (options.ownedCommandMarker !== undefined) {
     pruneStaleOwnedEntries(hooksSection, options.hooks, options.ownedCommandMarker);
   }
@@ -215,8 +238,7 @@ export async function installHooks(options: InstallHooksOptions): Promise<void> 
 
 export interface InstallBindGuardOptions {
   settingsPath: string;
-  /** The full guard command line (see `buildBindGuardCommand`). */
-  command: string;
+  hook: HookCommand;
   /** The event the guard fires on. Defaults to UserPromptSubmit (spec §9); overridable only so a
    *  caller with renamed events can keep them consistent. */
   eventName?: string;
@@ -255,13 +277,13 @@ export async function installBindGuard(options: InstallBindGuardOptions): Promis
 
   // Drop only stale generations of OUR guard; keep the forwarder and everything else untouched.
   targetGroup.hooks = targetGroup.hooks.filter(
-    (h) => !isHookEntry(h) || !isBindGuardCommand(h.command) || h.command === options.command,
+    (h) => !isHookEntry(h) || !isBindGuardCommand(h) || hookKey(h) === hookKey(options.hook),
   );
   const alreadyPresent = targetGroup.hooks.some(
-    (h) => isHookEntry(h) && h.command === options.command,
+    (h) => isHookEntry(h) && hookKey(h) === hookKey(options.hook),
   );
   if (!alreadyPresent) {
-    targetGroup.hooks.push({ type: 'command', command: options.command });
+    targetGroup.hooks.push(toEntry(options.hook));
   }
 
   hooksSection[event] = groups;
@@ -306,7 +328,7 @@ export async function removeBindGuard(options: RemoveBindGuardOptions): Promise<
       continue;
     }
     const before = group.hooks.length;
-    const keptHooks = group.hooks.filter((h) => !isHookEntry(h) || !isBindGuardCommand(h.command));
+    const keptHooks = group.hooks.filter((h) => !isHookEntry(h) || !isBindGuardCommand(h));
     if (keptHooks.length === before) {
       kept.push(group);
       continue;
@@ -391,7 +413,7 @@ export async function ensureBindGuard(
   await writeBindGuard(options.guardPath, options.snapshotPath);
   await installBindGuard({
     settingsPath: options.settingsPath,
-    command: buildBindGuardCommand({
+    hook: buildBindGuardCommand({
       guardPath: options.guardPath,
       ...(options.nodePath !== undefined ? { nodePath: options.nodePath } : {}),
     }),
@@ -554,7 +576,7 @@ export function isBindGuardInSettingsText(text: string): boolean {
     for (const group of groups) {
       if (!isHookGroup(group)) continue;
       for (const entry of group.hooks) {
-        if (isHookEntry(entry) && isBindGuardCommand(entry.command)) return true;
+        if (isHookEntry(entry) && isBindGuardCommand(entry)) return true;
       }
     }
   }
@@ -581,26 +603,22 @@ function mergeOneHook(hooksSection: JsonObject, spec: HookCommandSpec): void {
   // exact command text) before re-adding it — see the marker comment above for why this
   // can't just be an exact-match dedupe.
   targetGroup.hooks = targetGroup.hooks.filter(
-    (h) => !isHookEntry(h) || !isOwnedHookCommand(h.command) || h.command === spec.command,
+    (h) => !isHookEntry(h) || !isOwnedHookCommand(h) || hookKey(h) === hookKey(spec),
   );
 
   // Only well-formed entries are checked for a duplicate — a malformed one can't be trusted
   // to mean "already installed", so we'd rather add ours than silently skip it.
   const alreadyPresent = targetGroup.hooks.some(
-    (h) => isHookEntry(h) && h.command === spec.command,
+    (h) => isHookEntry(h) && hookKey(h) === hookKey(spec),
   );
   if (!alreadyPresent) {
-    targetGroup.hooks.push({ type: 'command', command: spec.command });
+    targetGroup.hooks.push(toEntry(spec));
   }
 
   hooksSection[spec.event] = groups;
 }
 
-/** Remove stale generations of OUR OWN entries (marker present, command not current) from the
- *  events we're about to install into. Foreign entries — no marker — are never touched, and
- *  neither are events outside `specs`. A group this pruning empties is dropped (it existed
- *  only to hold our stale entry); a group that was ALREADY empty is someone else's state and
- *  is preserved as-is. */
+// A group or dropped event this empties held only our entry; one that was already empty is kept.
 function pruneStaleOwnedEntries(
   hooksSection: JsonObject,
   specs: HookCommandSpec[],
@@ -611,21 +629,24 @@ function pruneStaleOwnedEntries(
   const currentByEvent = new Map<string, Set<string>>();
   for (const spec of specs) {
     const set = currentByEvent.get(spec.event) ?? new Set<string>();
-    set.add(spec.command);
+    set.add(hookKey(spec));
     currentByEvent.set(spec.event, set);
   }
 
-  for (const [event, currentCommands] of currentByEvent) {
-    const groups = hooksSection[event];
+  for (const [event, groups] of Object.entries(hooksSection)) {
     if (!Array.isArray(groups)) continue; // malformed per-event value; mergeOneHook self-heals it
-    hooksSection[event] = groups.filter((group) => {
+    const currentKeys = currentByEvent.get(event) ?? new Set<string>();
+    const kept = groups.filter((group) => {
       if (!isHookGroup(group)) return true; // not recognizably a group — not ours to judge
       const countBefore = group.hooks.length;
-      group.hooks = group.hooks.filter(
-        (entry) => !isStaleOwnedEntry(entry, marker, currentCommands),
-      );
+      group.hooks = group.hooks.filter((entry) => !isStaleOwnedEntry(entry, marker, currentKeys));
       return group.hooks.length > 0 || group.hooks.length === countBefore;
     });
+    if (kept.length === 0 && groups.length > 0 && !currentByEvent.has(event)) {
+      delete hooksSection[event];
+    } else {
+      hooksSection[event] = kept;
+    }
   }
 }
 
@@ -633,9 +654,10 @@ function pruneStaleOwnedEntries(
  *  isn't one of the commands being installed right now. Deliberately does NOT require
  *  `type: 'command'`: a half-written entry whose command is recognizably ours is still ours
  *  to heal away. */
-function isStaleOwnedEntry(entry: unknown, marker: string, currentCommands: Set<string>): boolean {
+function isStaleOwnedEntry(entry: unknown, marker: string, currentKeys: Set<string>): boolean {
   if (!isRecord(entry) || typeof entry.command !== 'string') return false;
-  return entry.command.includes(marker) && !currentCommands.has(entry.command);
+  const hook = { command: entry.command, args: entry.args };
+  return hookText(hook).includes(marker) && !currentKeys.has(hookKey(hook));
 }
 
 async function readSettings(path: string): Promise<JsonObject> {
@@ -720,8 +742,7 @@ export async function uninstallHooks(options: UninstallHooksOptions): Promise<'r
         if (!isHookGroup(g)) return g; // not recognizably ours to interpret — leave as-is
         // Remove both of ours: the forwarder (owned marker) and the enforcement guard (script name).
         const keptHooks = g.hooks.filter(
-          (h) =>
-            !isHookEntry(h) || (!isOwnedHookCommand(h.command) && !isBindGuardCommand(h.command)),
+          (h) => !isHookEntry(h) || (!isOwnedHookCommand(h) && !isBindGuardCommand(h)),
         );
         if (keptHooks.length !== g.hooks.length) prunedHere = true;
         return { ...g, hooks: keptHooks };
@@ -764,6 +785,9 @@ export interface BuildDaemonHookSpecsOptions {
   eventNames?: typeof DEFAULT_HOOK_EVENT_NAMES;
   /** Header name the receiver expects the secret on; must match `HookReceiverOptions.secretHeader`. */
   secretHeader?: string;
+  // Each spawns node on every firing, so it is installed only while its cards are on.
+  commandOutputCards?: boolean;
+  waitingCards?: boolean;
 }
 
 /**
@@ -782,16 +806,19 @@ export interface BuildDaemonHookSpecsOptions {
 export function buildDaemonHookSpecs(options: BuildDaemonHookSpecsOptions): HookCommandSpec[] {
   const eventNames = options.eventNames ?? DEFAULT_HOOK_EVENT_NAMES;
   const secretHeader = options.secretHeader ?? DEFAULT_SECRET_HEADER;
-  const nodePath = options.nodePath ?? process.execPath;
-  const command = `"${nodePath}" "${options.forwarderPath}" --secret-header "${secretHeader}: ${options.secret}"`;
+  // No shell: Claude Code picks one per machine, and PowerShell cannot parse a quoted-path line.
+  const hook: HookCommand = {
+    command: options.nodePath ?? process.execPath,
+    args: [options.forwarderPath, '--secret-header', `${secretHeader}: ${options.secret}`],
+  };
   return [
-    { event: eventNames.permissionRequest, command },
-    { event: eventNames.stop, command },
-    { event: eventNames.notification, command },
-    { event: eventNames.postToolUse, command },
-    { event: eventNames.userPromptSubmit, command },
+    { event: eventNames.permissionRequest, ...hook },
+    { event: eventNames.stop, ...hook },
+    ...(options.waitingCards === true ? [{ event: eventNames.notification, ...hook }] : []),
+    ...(options.commandOutputCards === true ? [{ event: eventNames.postToolUse, ...hook }] : []),
+    { event: eventNames.userPromptSubmit, ...hook },
     // Fires instead of Stop when a turn dies of an API error; response ignored by the CLI
     // (detection-only), so the forwarder's fire-and-forget-or-await split doesn't matter here.
-    { event: eventNames.stopFailure, command },
+    { event: eventNames.stopFailure, ...hook },
   ];
 }
