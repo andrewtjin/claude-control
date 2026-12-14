@@ -74,6 +74,7 @@ import {
   canonicalizeFolder,
   checkAliasFolder,
   checkBindTarget,
+  claudeCodeSessionTitle,
   folderKey,
   folderUniquenessKey,
   isWellFormedText,
@@ -6781,6 +6782,14 @@ export class SwitchEngine {
     if (sanitizeTerminalText(alias) !== alias) {
       throw new RefreshError(
         'a session alias cannot contain control or bidirectional characters',
+        'bind_refused',
+      );
+    }
+    const recorded = claudeCodeSessionTitle(alias);
+    if (recorded !== alias.trim()) {
+      throw new RefreshError(
+        `Claude Code would record a session with that name as "${recorded}", so no session ` +
+          'could match this alias: use the recorded name',
         'bind_refused',
       );
     }
