@@ -35,6 +35,7 @@ import { extname, posix, win32 } from 'node:path';
 import {
   aliasKey,
   canonicalizeFolder,
+  claudeCodeSessionTitle,
   isWithin,
   withProfileMemoryBase,
 } from '@claude-control/switch-engine';
@@ -706,7 +707,8 @@ export function parseClaudeSessionArgs(args: readonly string[]): ClaudeSessionAr
     unrecognized ??= { token, index };
   }
 
-  // An empty name names nothing (measured: `--name "" --resume X` keeps X's title).
+  // The title as Claude Code records it; a blank one names nothing and keeps the opened title.
+  if (out.name !== undefined) out.name = claudeCodeSessionTitle(out.name);
   if (out.name === '') delete out.name;
 
   // An unrecognized option may take a value in the Claude Code actually installed; if a session

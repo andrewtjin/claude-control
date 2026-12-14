@@ -101,6 +101,14 @@ describe('docs/CLI.md on folder rules', () => {
     expect(DEFAULT_MOVE_INTERVAL_MS).toBe(60 * 60_000);
     expect(docText()).toContain('A session moves at most once an hour');
   });
+
+  it('warns that a recorded folder on an unreachable share stalls its first read', () => {
+    // Readers resolve it with a synchronous realpath and no timeout, so the wait is the system's.
+    expect(docText()).toContain("real path (junctions, symlinks) with no timeout of cctl's own");
+    expect(docText()).toContain(
+      'That wait reaches the guard, `cctl claude`, `cctl session show` and the daemon',
+    );
+  });
 });
 
 describe('the organization docs', () => {

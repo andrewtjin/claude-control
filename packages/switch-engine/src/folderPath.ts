@@ -371,6 +371,27 @@ export function aliasKey(alias: string): string {
  *  code points are stored as the first 200 code points, not the first 200 units). */
 export const CLAUDE_CODE_TITLE_MAX_LENGTH = 200;
 
+// Claude Code records each run of control, format and line-separator characters as one space.
+const TITLE_SPACED_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
+const ONLY_FORMAT_CHARACTERS = /^\p{Cf}+$/u;
+const JOINER = /[\u{200C}\u{200D}]/u;
+const ENDS_NON_ASCII = /[^\p{ASCII}\s]$/u;
+const STARTS_NON_ASCII = /^[^\p{ASCII}\s]/u;
+
+// The title Claude Code records for --name: trimmed, clipped, runs spaced, trimmed again.
+export function claudeCodeSessionTitle(name: string): string {
+  const clipped = [...name.trim()].slice(0, CLAUDE_CODE_TITLE_MAX_LENGTH).join('');
+  const spaced = clipped.replace(TITLE_SPACED_CHARACTERS, (run: string, at: number) => {
+    // It keeps one joiner where the run touches a non-ASCII character: emoji, joined scripts.
+    const joiner = ONLY_FORMAT_CHARACTERS.test(run) ? JOINER.exec(run)?.[0] : undefined;
+    const touches =
+      ENDS_NON_ASCII.test(clipped.slice(0, at)) ||
+      STARTS_NON_ASCII.test(clipped.slice(at + run.length));
+    return joiner !== undefined && touches ? joiner : ' ';
+  });
+  return spaced.trim();
+}
+
 /** Whether `text` is well-formed UTF-16 — carries no unpaired (lone) surrogate. Claude Code stores a
  *  lone surrogate in a session name as the Unicode replacement character U+FFFD (measured on 2.1.283:
  *  `ab\uD800cd` is recorded with the title `ab�cd`), so an alias holding one can never equal any
