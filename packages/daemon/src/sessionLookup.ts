@@ -157,7 +157,7 @@ export interface SessionAccountUse {
 /** The label for turns no account can be claimed for. */
 export const UNATTRIBUTED_SESSION_LABEL = 'unattributed';
 
-// A fork's file repeats its parent's turns; one is dropped when a slot span shows who made it.
+// A fork's file repeats its parent's turns; copies are dropped when a slot span shows the maker.
 export function dropInheritedTurns(
   turns: readonly TranscriptTurn[],
   spans: readonly { sessionId: string; startedAtMs: number }[],
