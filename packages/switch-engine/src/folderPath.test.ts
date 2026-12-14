@@ -979,6 +979,12 @@ describe('claudeCodeSessionTitle', () => {
       'a'.repeat(198) + '\u{1F468}\u200D',
     );
     expect(claudeCodeSessionTitle('a'.repeat(199) + tail)).toBe('a'.repeat(199) + '\u{1F468}');
+    expect(claudeCodeSessionTitle('a'.repeat(199) + '\u{200D}\u{E9}')).toBe('a'.repeat(199));
+  });
+
+  it('clips before it spaces a run', () => {
+    const name = 'a'.repeat(10) + '\u{9}'.repeat(4) + 'a'.repeat(195);
+    expect(claudeCodeSessionTitle(name)).toBe('a'.repeat(10) + ' ' + 'a'.repeat(186));
   });
 
   it('keeps no-break spaces, private-use and unassigned code points', () => {
