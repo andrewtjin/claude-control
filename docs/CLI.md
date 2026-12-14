@@ -373,10 +373,11 @@ title changes under you), and aliases compare the way `claude --resume` compares
 case-insensitive, ignoring surrounding spaces. An alias longer than 200 characters is refused:
 Claude Code keeps only the first 200 characters of a session's name (an emoji counts as one),
 so no session could ever carry it; so is one with control or bidirectional characters. So is
-any other name Claude Code would record differently, such as one with a soft hyphen or a
-zero-width space, which it records as a space: the refusal shows the recorded name to use. A
-zero-width joiner or non-joiner beside a non-ASCII character, as in an emoji like the
-technologist or in Persian text, is recorded as typed and is fine. A rule
+any other name Claude Code would record differently, such as one with a soft hyphen, or a
+zero-width joiner between plain letters, which it records as a space: the refusal shows the
+recorded name to use. A single zero-width joiner or non-joiner that touches a non-ASCII
+character other than a space, as in an emoji like the technologist or in Persian text, is
+recorded as typed and is fine. A rule
 for one session covers the conversations recorded in its exact folder, not in its subfolders,
 so your home folder or a drive root may hold one. The reports are the folder verbs' own, about
 the session ("Created a rule for session "auth work" in C:\repo: it uses research first, then
