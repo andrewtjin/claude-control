@@ -361,6 +361,31 @@ describe('includeInAlias — creating a rule for a named session', () => {
     });
   });
 
+  it('refuses an alias Claude Code would record differently, naming the title it records', async () => {
+    const h = await harness();
+    const { A } = await seed(h);
+    const repo = await h.folder('repo');
+    for (const [alias, recorded] of [
+      ['co\u{AD}op', 'co op'],
+      ['as a\u{200D}b', 'as a b'],
+      ['twin \u{1F468}\u{200D}\u{200D}\u{1F4BB}', 'twin \u{1F468}\u{200D}\u{1F4BB}'],
+    ] as const) {
+      const err = await refusal(h.engine.includeInAlias(repo, alias, [A.id]));
+      expect(err.message).toContain(`"${recorded}"`);
+    }
+    expect(await h.engine.listRules()).toEqual([]);
+  });
+
+  it('takes an alias holding an emoji joiner, padded or not', async () => {
+    const h = await harness();
+    const { A } = await seed(h);
+    const repo = await h.folder('repo');
+    const alias = '  dev \u{1F468}\u{200D}\u{1F4BB} ';
+    await expect(h.engine.includeInAlias(repo, alias, [A.id])).resolves.toMatchObject({
+      created: true,
+    });
+  });
+
   it('refuses on macOS, like a folder rule', async () => {
     const h = await harness('darwin');
     const { A } = await seed(h);
