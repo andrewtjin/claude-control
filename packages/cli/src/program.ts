@@ -1270,7 +1270,9 @@ function buildSetupDeps(io: WizardIo, relayFlag?: string): SetupDeps {
     listAccounts: () => engine.listAccounts(),
     captureCurrentLogin: (label) => engine.captureCurrentLogin(label),
     addFreshAccount: (label) =>
-      runAccountAction((announce) => addAccount(label, { fresh: true, onAdded: announce })),
+      runAccountAction((announce) =>
+        addAccount(label, { fresh: true, onAdded: announce, palette: detectPalette() }),
+      ),
     hooksInstalled: () => hooksInstalledAt(settingsPath),
     hooksProfilePath: settingsPath,
     channelEnabled: async () => {
@@ -1803,7 +1805,11 @@ function buildAccountCommands(program: Command): void {
     .action(async (label: string, opts: { fresh?: boolean }) => {
       await runAccountAction(async (announce) => {
         try {
-          return await addAccount(label, { ...opts, onAdded: announce });
+          return await addAccount(label, {
+            ...opts,
+            onAdded: announce,
+            palette: detectPalette(),
+          });
         } catch (err) {
           // This command answers every failed capture of the current login with the no-login
           // line, faults included — except a vault fault, which it has always printed in the

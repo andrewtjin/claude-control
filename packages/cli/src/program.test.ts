@@ -22,6 +22,7 @@ import { Store } from '@claude-control/daemon';
 import { formatLocalTime } from './outagesView.js';
 import { buildProgram } from './program.js';
 import { CliFailure, reportFatal } from './context.js';
+import { ANSI_PALETTE } from './ansi.js';
 import { VERSION, type SettingsReport } from './settings.js';
 
 // Where the CLI finds its data directory (daemon.db, the exhaustion log). Redirected to a temp
@@ -2167,6 +2168,20 @@ describe('account commands print exactly what they always have', () => {
     expect(r.out.split('\n')[0]).toBe('Added new (id-2) and set it active.');
     expect(r.out.split('\n')[1]).toBe('note: "new" is an organization seat in the shared pool.');
     expect(r.out.endsWith("cctl folder include <folder> 'new'\n")).toBe(true);
+  });
+
+  it('add: the note is painted on a terminal and plain when piped', async () => {
+    const seat = { ...work, id: 'id-2', label: 'new', subscriptionType: 'team' };
+    engine.captureCurrentLogin.mockResolvedValue(seat);
+    engine.listAccounts.mockImplementation(() => Promise.resolve([work, seat]));
+    const piped = await runCli(['accounts', 'add', 'new']);
+    const painted = await onTerminal(process.stdout, () => runCli(['accounts', 'add', 'new']));
+    const esc = String.fromCharCode(27);
+    expect(piped.out).not.toContain(esc);
+    expect(painted.out.split('\n')[1]).toBe(
+      `${ANSI_PALETTE.yellow('note:')} "${ANSI_PALETTE.bold('new')}" is an organization seat in the shared pool.`,
+    );
+    expect(painted.out.replace(new RegExp(`${esc}\\[[0-9;]*m`, 'g'), '')).toBe(piped.out);
   });
 
   it('add: the added line and each refusal', async () => {
