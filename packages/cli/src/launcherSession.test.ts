@@ -803,6 +803,8 @@ describe('resolveLaunchSessions', () => {
     ['a CRLF', 'Auth\r\nWork', 'Auth Work'],
     ['a run of tabs', 'Auth\t\tWork', 'Auth Work'],
     ['a space beside a tab', 'Auth \tWork', 'Auth  Work'],
+    ['an emoji joiner', 'Dev \u{1F468}\u200D\u{1F4BB}', 'Dev \u{1F468}\u200D\u{1F4BB}'],
+    ['a joiner between ASCII letters', 'Auth\u200DWork', 'Auth Work'],
   ])('a --name with %s routes by the title Claude Code records', async (_, name, recorded) => {
     const { deps } = store({ byId: { [ID]: facts('Old', 'C:\\x') } });
     const key = recorded.toLowerCase();
