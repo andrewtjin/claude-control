@@ -707,3 +707,13 @@ describe('a parallel session, end to end', () => {
     },
   );
 });
+
+describe("a fake session's record", () => {
+  it('is read whole while the fake is rewriting it', async () => {
+    const w = await setup();
+    const file = join(w.runDir, '4242.json');
+    await writeFile(file, '');
+    setTimeout(() => void writeFile(file, JSON.stringify({ cfg: 'c', seen: ['t'] })), 100);
+    expect((await fakeRecord(w, 4242)).seen).toEqual(['t']);
+  });
+});
