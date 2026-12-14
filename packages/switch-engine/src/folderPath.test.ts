@@ -911,9 +911,74 @@ describe('claudeCodeSessionTitle', () => {
     expect(claudeCodeSessionTitle('ab\u0001\u0001cd')).toBe('ab cd');
     expect(claudeCodeSessionTitle('ab​​cd')).toBe('ab cd');
     expect(claudeCodeSessionTitle('x  y')).toBe('x y');
-    expect(claudeCodeSessionTitle('a\u{1F468}‍‍\u{1F469}b')).toBe('a\u{1F468} \u{1F469}b');
     expect(claudeCodeSessionTitle('ab \tcd')).toBe('ab  cd');
     expect(claudeCodeSessionTitle('ab\t cd')).toBe('ab  cd');
+  });
+
+  // Measured on Claude Code 2.1.346, each character between ASCII and between non-ASCII neighbours.
+  it('keeps a joiner that touches a non-ASCII character, as emoji and joined scripts need', () => {
+    for (const name of [
+      'dev \u{1F468}\u200D\u{1F4BB}',
+      'fam \u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}',
+      'far \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645',
+      'a\u200D\u00E9',
+      '\u00E9\u200Da',
+      '1\u200D\u{1F468}',
+      'x \u{1F468}\u200D y',
+      'x \u200D\u{1F4BB} y',
+      'x \u{1F468}\u200D',
+      '\u200D\u{1F468} x',
+      'x \u00D7\u200D\u00D7 y',
+    ]) {
+      expect(claudeCodeSessionTitle(name), JSON.stringify(name)).toBe(name);
+    }
+  });
+
+  it('spaces a joiner whose neighbours are ASCII or blank', () => {
+    expect(claudeCodeSessionTitle('a\u200Db')).toBe('a b');
+    expect(claudeCodeSessionTitle('a\u200Cb')).toBe('a b');
+    expect(claudeCodeSessionTitle('1\u200D2')).toBe('1 2');
+    expect(claudeCodeSessionTitle('x \u200D y')).toBe('x   y');
+    expect(claudeCodeSessionTitle('x\u00A0\u200D\u00A0y')).toBe('x\u00A0 \u00A0y');
+    expect(claudeCodeSessionTitle('x\u3000\u200D\u3000y')).toBe('x\u3000 \u3000y');
+    expect(claudeCodeSessionTitle('\u00E9a\u200Db')).toBe('\u00E9a b');
+    expect(claudeCodeSessionTitle('x a\u200D')).toBe('x a');
+    expect(claudeCodeSessionTitle('\u200Da x')).toBe('a x');
+  });
+
+  it('records a run of format characters holding a joiner as its first joiner', () => {
+    const man = '\u{1F468}';
+    const laptop = '\u{1F4BB}';
+    const joined = `${man}\u200D${laptop}`;
+    expect(claudeCodeSessionTitle(`${man}\u200D\u200D\u200D${laptop}`)).toBe(joined);
+    expect(claudeCodeSessionTitle(`${man}\u200D\u200C${laptop}`)).toBe(joined);
+    expect(claudeCodeSessionTitle(`${man}\u200C\u200D${laptop}`)).toBe(`${man}\u200C${laptop}`);
+    expect(claudeCodeSessionTitle(`${man}\u200B\u200D${laptop}`)).toBe(joined);
+    expect(claudeCodeSessionTitle(`${man}\u200D\uFEFF${laptop}`)).toBe(joined);
+    expect(claudeCodeSessionTitle('a\u200D\u200Db')).toBe('a b');
+  });
+
+  it('spaces a run that holds a control or a line separator, joiner or not', () => {
+    const man = '\u{1F468}';
+    const laptop = '\u{1F4BB}';
+    expect(claudeCodeSessionTitle(`${man}\u200D\t${laptop}`)).toBe(`${man} ${laptop}`);
+    expect(claudeCodeSessionTitle(`${man}\u0085\u200D${laptop}`)).toBe(`${man} ${laptop}`);
+    expect(claudeCodeSessionTitle(`${man}\u200D\u2028${laptop}`)).toBe(`${man} ${laptop}`);
+  });
+
+  it('spaces every other format character, beside non-ASCII too', () => {
+    for (const format of ['\u200B', '\u00AD', '\u2060', '\u202E', '\u200E', '\u061C', '\uFEFF']) {
+      const name = `\u00E9${format}\u00E9`;
+      expect(claudeCodeSessionTitle(name), JSON.stringify(format)).toBe('\u00E9 \u00E9');
+    }
+  });
+
+  it('clips before it looks at a joiner', () => {
+    const tail = '\u{1F468}\u200D\u{1F4BB}';
+    expect(claudeCodeSessionTitle('a'.repeat(198) + tail)).toBe(
+      'a'.repeat(198) + '\u{1F468}\u200D',
+    );
+    expect(claudeCodeSessionTitle('a'.repeat(199) + tail)).toBe('a'.repeat(199) + '\u{1F468}');
   });
 
   it('keeps no-break spaces, private-use and unassigned code points', () => {

@@ -96,3 +96,33 @@ describe('a lone-surrogate alias can never match a real session', () => {
     expect(await engine.listRules()).toEqual([]);
   });
 });
+
+describe('an alias Claude Code would record differently can never match a session', () => {
+  const repo = async (root: string): Promise<string> => {
+    const folder = join(root, 'repo');
+    await mkdir(folder, { recursive: true });
+    return realpathSync.native(folder);
+  };
+
+  it('includeInAlias refuses it and names the title Claude Code records', async () => {
+    const { engine, root } = await mkEngine();
+    const a = await engine.addAccount('A', bundleFor('A'));
+    const canon = await repo(root);
+    for (const [alias, recorded] of [
+      ['co\u00ADop', 'co op'],
+      ['as a\u200Db', 'as a b'],
+      ['twin \u{1F468}\u200D\u200D\u{1F4BB}', 'twin \u{1F468}\u200D\u{1F4BB}'],
+    ] as const) {
+      await expect(engine.includeInAlias(canon, alias, [a.id])).rejects.toThrow(`"${recorded}"`);
+    }
+    expect(await engine.listRules()).toEqual([]);
+  });
+
+  it('includeInAlias takes an alias holding an emoji joiner, padded or not', async () => {
+    const { engine, root } = await mkEngine();
+    const a = await engine.addAccount('A', bundleFor('A'));
+    const canon = await repo(root);
+    await engine.includeInAlias(canon, '  dev \u{1F468}\u200D\u{1F4BB} ', [a.id]);
+    expect(await engine.listRules()).toHaveLength(1);
+  });
+});

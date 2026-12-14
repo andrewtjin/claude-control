@@ -154,8 +154,7 @@ async function makerTurns(
   return scan.turns;
 }
 
-/** Attach each session's per-account use (the expensive half: only these sessions' turns are
- *  read). */
+// The expensive half: reads these sessions' turns and, for a shown fork, its possible makers'.
 async function withAccounts(
   deps: SessionAliasDeps,
   sessions: SessionMeta[],
