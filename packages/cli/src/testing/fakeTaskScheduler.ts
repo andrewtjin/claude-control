@@ -11,6 +11,7 @@ export interface FakeRegistration {
   arguments: string;
   state: string;
   description?: string;
+  priority?: number;
 }
 
 export function fakeTaskScheduler(initial?: FakeRegistration) {
@@ -32,6 +33,7 @@ export function fakeTaskScheduler(initial?: FakeRegistration) {
         arguments: extractQuoted(script, 'Argument'),
         description: extractQuoted(script, 'Description'),
         state: 'Ready',
+        priority: Number(/-Priority (\d+)/.exec(script)?.[1]),
       };
       return '';
     }

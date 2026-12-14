@@ -16,10 +16,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-/** The published endpoint descriptor. Only the port matters today (host is always 127.0.0.1);
- *  kept as an object so a future field (e.g. a pid for liveness) is an additive change. */
 export interface HookEndpoint {
   port: number;
+  // Lets a hook that cannot connect tell a slow daemon from a dead one.
+  pid?: number;
 }
 
 /** Stable on-disk location: a sibling of the vault / daemon-identity / hook-secret under the

@@ -124,6 +124,7 @@ describe('WSL task lifecycle', () => {
       arguments: wslTaskAction('Ubuntu', shimPath).arguments,
       description: expect.stringContaining('Ubuntu') as string,
       state: 'Ready',
+      priority: 4,
     });
     const register = scripts.find((s) => s.includes('Register-ScheduledTask'));
     expect(register).toContain("-TaskName 'ClaudeControlDaemon-WSL-Ubuntu'");

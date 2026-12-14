@@ -156,6 +156,7 @@ export interface DaemonTaskQuery {
   execute?: string;
   arguments?: string;
   state?: string;
+  priority?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -175,6 +176,7 @@ function parseQueryOutput(out: string): DaemonTaskQuery {
     ...(typeof parsed.execute === 'string' ? { execute: parsed.execute } : {}),
     ...(typeof parsed.arguments === 'string' ? { arguments: parsed.arguments } : {}),
     ...(typeof parsed.state === 'string' ? { state: parsed.state } : {}),
+    ...(typeof parsed.priority === 'number' ? { priority: parsed.priority } : {}),
   };
 }
 
@@ -196,6 +198,7 @@ if ($null -eq $task) {
     execute = $action.Execute
     arguments = $action.Arguments
     state = $task.State.ToString()
+    priority = $task.Settings.Priority
   }
   Write-Output ($obj | ConvertTo-Json -Compress)
 }
@@ -215,6 +218,9 @@ if ($null -eq $task) {
 const RESTART_COUNT = 3;
 const RESTART_INTERVAL_MINUTES = 1;
 
+// The default (7) is below-normal CPU, I/O and memory priority, starved on a busy box; 4 is normal.
+const TASK_PRIORITY = 4;
+
 export type DaemonTaskOutcome = 'created' | 'updated' | 'unchanged';
 
 /** What a logon task runs: `execute` is the program, `arguments` its single argument string —
@@ -233,12 +239,6 @@ export interface RegisterLogonTaskOptions {
 }
 
 /**
- * Register (or update) a logon-triggered Scheduled Task with the given action. Checks the
- * current registration first and calls `Register-ScheduledTask` only when the resolved action
- * actually differs — an unregistered task is 'created', a registered one whose command line
- * changed (e.g. npm reinstalled to a new location) is 'updated', and an already-correct one is
- * 'unchanged' and does no further PowerShell work.
- *
  * `-MultipleInstances IgnoreNew` is defense in depth alongside `runDaemon`'s own instance
  * lock: Task Scheduler will refuse to start a second copy of an already-running task, so a
  * stray `Start-ScheduledTask` call never even reaches the point where the lock would have to
@@ -252,7 +252,8 @@ export function registerLogonTask(options: RegisterLogonTaskOptions): DaemonTask
   if (
     existing.registered &&
     existing.execute === action.execute &&
-    existing.arguments === action.arguments
+    existing.arguments === action.arguments &&
+    existing.priority === TASK_PRIORITY
   ) {
     return 'unchanged';
   }
@@ -265,7 +266,7 @@ export function registerLogonTask(options: RegisterLogonTaskOptions): DaemonTask
 $ErrorActionPreference = 'Stop'
 $Action = New-ScheduledTaskAction -Execute '${psSingleQuote(action.execute)}' -Argument '${psSingleQuote(action.arguments)}'
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
-$Settings = New-ScheduledTaskSettingsSet -RestartCount ${RESTART_COUNT} -RestartInterval (New-TimeSpan -Minutes ${RESTART_INTERVAL_MINUTES}) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+$Settings = New-ScheduledTaskSettingsSet -RestartCount ${RESTART_COUNT} -RestartInterval (New-TimeSpan -Minutes ${RESTART_INTERVAL_MINUTES}) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority ${TASK_PRIORITY}
 Register-ScheduledTask -TaskName '${psSingleQuote(taskName)}' -Action $Action -Trigger $Trigger -Settings $Settings -Description '${psSingleQuote(options.description)}' -Force | Out-Null
 `;
   run(script);
