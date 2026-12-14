@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ACCOUNT_PLAN_KEYS, ruleSlotId } from './types.js';
 import type {
@@ -37,6 +37,7 @@ import {
   aliasFitsSessionTitle,
   aliasKey,
   aliasScopeUniquenessKey,
+  canonicalizeFolder,
   folderUniquenessKey,
   shellQuoteArg,
 } from './folderPath.js';
@@ -849,6 +850,18 @@ function validateAliasScopes(
     // characters); a hand-edited file carrying one is refused rather than keyed ambiguously.
     if (folder.includes('\u0000') || alias.includes('\u0000')) {
       throw new VaultError(`${at} contains a NUL character`);
+    }
+    // The verbs never store these, so a hand-edited entry carrying one is refused as corrupt.
+    if (sanitizeTerminalText(alias) !== alias) {
+      throw new VaultError(`${at} alias contains a control or bidirectional character`);
+    }
+    const canon = canonicalizeFolder(folder, { platform, cwd: '' });
+    if (!canon.ok) throw new VaultError(`${at} folder is not usable: ${canon.reason}`);
+    // A rooted path with no drive is absolute to path.win32, yet the verbs never store one.
+    if (
+      !(platform === 'win32' ? /^([A-Za-z]:|[\\/])[\\/]/.test(folder) : posix.isAbsolute(folder))
+    ) {
+      throw new VaultError(`${at} folder is not an absolute path`);
     }
     const key = aliasScopeUniquenessKey(folder, alias, platform);
     if (seen.has(key)) {
@@ -1939,7 +1952,7 @@ export class Vault {
     }
     const released = this.releasable(st, rule, [...ids]);
     if (released.length > 0) {
-      st.shared.push(...released);
+      this.returnSharedRows(st, released);
       await this.saveShared(st); // accounts.json FIRST
     }
     rule.include = include;
@@ -1961,14 +1974,13 @@ export class Vault {
     const rule = this.mustRule(st, ruleId);
     const released = this.releasable(st, rule, rule.include);
     if (released.length > 0) {
-      // A parallel session's account goes back where it sat in the shared pool before the session
-      // reserved it (clamped: rows may have left since); every other released row goes last.
+      // A leased account goes back to the index it left (clamped), other rows by add time.
       const restoreAt = isLeaseRule(rule) ? rule.lease.restoreIndex : undefined;
       for (const row of released) {
         if (restoreAt !== undefined && row.id === rule.include[0]) {
           st.shared.splice(Math.min(restoreAt, st.shared.length), 0, row);
         } else {
-          st.shared.push(row);
+          this.returnSharedRows(st, [row]);
         }
       }
       await this.saveShared(st); // accounts.json FIRST
@@ -2297,6 +2309,15 @@ export class Vault {
     const ids = new Set(rows.map((r) => r.id));
     st.shared = st.shared.filter((a) => !ids.has(a.id));
     if (st.activeId !== null && ids.has(st.activeId)) st.activeId = null;
+  }
+
+  // Back where they were added, not at the end: listings and tie-breaks follow registry order.
+  private returnSharedRows(st: RegistryState, rows: readonly StoredAccount[]): void {
+    for (const row of rows) {
+      const at = st.shared.findIndex((a) => a.createdAtMs > row.createdAtMs);
+      if (at === -1) st.shared.push(row);
+      else st.shared.splice(at, 0, row);
+    }
   }
 
   /** Drop released rows from the reserved side (after the shared side gained them). */

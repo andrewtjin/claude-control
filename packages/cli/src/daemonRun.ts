@@ -374,8 +374,12 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
   // this resolver, not cached at construction — so a live `cctl settings set CCTL_BIND_ENFORCE ...`
   // takes effect on the next snapshot the daemon writes (a bind, a repair, a refresh) rather than
   // being reverted by a daemon-side rewrite until the next restart.
-  const engine = buildEngine(paths, DAEMON_LOG_SINK, loggingEnv, () =>
-    resolveBindEnforce(loggingEnv),
+  const engine = buildEngine(
+    paths,
+    DAEMON_LOG_SINK,
+    loggingEnv,
+    () => resolveBindEnforce(loggingEnv),
+    {},
   );
   // Two rows for one login would be polled as two accounts and shown twice on the phone;
   // resolve any left by an older build before the first poll (logged, never fatal).
@@ -658,7 +662,8 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
       writeHookEndpoint(hookEndpointPath(dataDir), { port, pid: process.pid }),
     // Absolute token counts for `/stats` on the phone, read from the transcripts Claude Code
     // writes under this same config dir. Local file reads only; the bot receives only the sums.
-    scanTranscripts: (sinceMs) => readTranscriptTurns({ claudeDir: paths.claudeDir, sinceMs }),
+    scanTranscripts: (sinceMs) =>
+      readTranscriptTurns({ claudeDir: paths.claudeDir, sinceMs, dedupe: 'session' }),
     // Real SDK adapter with the daemon's logger on the accountId fall-through — see
     // makeAgentSdkClientFactory for the shared-config/hot-swap tradeoff behind its deps.
     createAgentSdkClient: makeAgentSdkClientFactory(

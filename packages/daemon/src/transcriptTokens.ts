@@ -56,6 +56,8 @@ export interface TranscriptTurn {
    *  that never tracked sessions (older callers, some tests) is unaffected — the reader always sets
    *  it, and an absent value attributes to the global slot exactly as `null` does. */
   sessionId?: string | null;
+  // The only link between a fork's copied turn and the turn it copies.
+  messageId?: string | null;
   /** `message.model`, verbatim. Never normalized or filtered: model ids change without notice, and
    *  silently dropping an unrecognized one would understate the totals. */
   model: string;
@@ -170,17 +172,19 @@ function turnFromLine(line, sessionId) {
   if (typeof usage !== 'object' || usage === null) return null;
   const tsMs = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN;
   if (!Number.isFinite(tsMs)) return null;
+  const messageId = typeof message.id === 'string' && message.id !== '' ? message.id : null;
   return {
     turn: {
       tsMs,
       sessionId,
+      messageId,
       model: typeof message.model === 'string' && message.model !== '' ? message.model : 'unknown',
       inputTokens: countOf(usage.input_tokens),
       outputTokens: countOf(usage.output_tokens),
       cacheCreationTokens: countOf(usage.cache_creation_input_tokens),
       cacheReadTokens: countOf(usage.cache_read_input_tokens),
     },
-    messageId: typeof message.id === 'string' && message.id !== '' ? message.id : null,
+    messageId,
   };
 }
 

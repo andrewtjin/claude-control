@@ -157,6 +157,30 @@ export interface SessionAccountUse {
 /** The label for turns no account can be claimed for. */
 export const UNATTRIBUTED_SESSION_LABEL = 'unattributed';
 
+// A fork's file repeats its parent's turns; one is dropped when a slot span shows who made it.
+export function dropInheritedTurns(
+  turns: readonly TranscriptTurn[],
+  spans: readonly { sessionId: string; startedAtMs: number }[],
+): TranscriptTurn[] {
+  const firstSeen = new Map<string, number>();
+  for (const span of spans) {
+    const seen = firstSeen.get(span.sessionId);
+    if (seen === undefined || span.startedAtMs < seen) {
+      firstSeen.set(span.sessionId, span.startedAtMs);
+    }
+  }
+  const madeBy = new Map<string, string>();
+  for (const turn of turns) {
+    if (turn.messageId == null || turn.sessionId == null) continue;
+    const seen = firstSeen.get(turn.sessionId);
+    if (seen !== undefined && seen <= turn.tsMs) madeBy.set(turn.messageId, turn.sessionId);
+  }
+  return turns.filter((turn) => {
+    const maker = turn.messageId == null ? undefined : madeBy.get(turn.messageId);
+    return maker === undefined || maker === turn.sessionId;
+  });
+}
+
 /**
  * Total each session's turns per account. Accounts come out in the order the session first used
  * them — the natural reading of "which accounts has this session run on" — with the unattributed

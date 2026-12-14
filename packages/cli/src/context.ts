@@ -10,10 +10,12 @@ import { dirname, join } from 'node:path';
 import { createLogger, type LogSink } from '@claude-control/shared-protocol';
 import { readHeartbeat, sessionIdentities, type HeartbeatReading } from '@claude-control/daemon';
 import {
+  LOCK_STALE_MS,
   SwitchEngine,
   defaultPaths,
   sanitizeTerminalText,
   type BindEnforceMode,
+  type LockOptions,
   type Logger,
   type Paths,
 } from '@claude-control/switch-engine';
@@ -125,6 +127,8 @@ export function buildEngine(
   // snapshot write re-reads the operator's current setting, and a live `cctl settings set
   // bind-enforce <mode>` is not reverted by a daemon-side rewrite.
   bindEnforce?: BindEnforceMode | (() => BindEnforceMode),
+  // Commands wait out a queue on the credential lock; the daemon passes {} to keep the default.
+  lockOptions: LockOptions = { timeoutMs: LOCK_STALE_MS },
 ): SwitchEngine {
   const adapter: Logger = createLogger({ defaultLevel: 'warn', sink: logSink, env });
   // The switch-cadence guard defaults to 60s; operators can tune (or 0-disable) it via env.
@@ -136,6 +140,7 @@ export function buildEngine(
   const options: ConstructorParameters<typeof SwitchEngine>[0] = {
     paths,
     logger: adapter,
+    lockOptions,
     pairBlocker: () => formingPairBlocker(),
     // The enforcement mode baked into any guard snapshot this engine writes (see resolveBindEnforce).
     bindEnforce: resolveBindEnforce(env),
