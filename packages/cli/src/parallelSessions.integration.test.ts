@@ -169,11 +169,17 @@ async function fakeRecord(
   w: World,
   pid: number,
 ): Promise<{ cfg: string; memoryBase?: string; seen: string[] }> {
-  return JSON.parse(await readFile(join(w.runDir, `${pid}.json`), 'utf8')) as {
-    cfg: string;
-    memoryBase?: string;
-    seen: string[];
-  };
+  const file = join(w.runDir, `${pid}.json`);
+  for (let attempt = 0; ; attempt++) {
+    const text = await readFile(file, 'utf8');
+    try {
+      return JSON.parse(text) as { cfg: string; memoryBase?: string; seen: string[] };
+    } catch (err) {
+      // The fake rewrites this file in place, so a read can catch it empty or cut short.
+      if (attempt >= 200) throw err;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
 }
 
 /** Start a fake Claude Code session on a config dir, rotating its login every `rotateMs`. Waits
@@ -706,4 +712,14 @@ describe('a parallel session, end to end', () => {
       }
     },
   );
+});
+
+describe("a fake session's record", () => {
+  it('is read whole while the fake is rewriting it', async () => {
+    const w = await setup();
+    const file = join(w.runDir, '4242.json');
+    await writeFile(file, '');
+    setTimeout(() => void writeFile(file, JSON.stringify({ cfg: 'c', seen: ['t'] })), 100);
+    expect((await fakeRecord(w, 4242)).seen).toEqual(['t']);
+  });
 });

@@ -976,19 +976,19 @@ describe('a refusal is told apart from a vault fault', () => {
 
   it('codes each mistaken request as a refusal, on add and on rename', async () => {
     const v = await vault();
-    const first = await v.addAccount('jina25', bundle('a'));
-    const second = await v.addAccount('debate', bundle('b'));
+    const first = await v.addAccount('alpha', bundle('a'));
+    const second = await v.addAccount('beta', bundle('b'));
     const sameLogin: CredentialBundle = {
       claudeAiOauth: { accessToken: 'a2', refreshToken: 'r-a2', expiresAt: 999 },
       oauthAccount: { accountUuid: 'uuid-a', emailAddress: 'a@x.com' },
     };
     const cases: Array<[() => Promise<unknown>, string]> = [
       [() => v.addAccount('  ', bundle('c')), 'label_empty'],
-      [() => v.addAccount('JINA25', bundle('c')), 'label_taken'],
+      [() => v.addAccount('ALPHA', bundle('c')), 'label_taken'],
       [() => v.addAccount(first.id, bundle('c')), 'label_taken'],
       [() => v.addAccount('again', sameLogin), 'login_stored'],
       [() => v.renameAccount(second.id, ' '), 'label_empty'],
-      [() => v.renameAccount(second.id, 'Jina25'), 'label_taken'],
+      [() => v.renameAccount(second.id, 'Alpha'), 'label_taken'],
       [() => v.renameAccount(second.id, first.id), 'label_taken'],
     ];
     for (const [attempt, code] of cases) {
