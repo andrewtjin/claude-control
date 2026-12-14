@@ -33,9 +33,12 @@
 // never appears in error messages.
 
 import {
+  contradictsLogin,
+  isOtherLogin,
   isOverloadCode,
   LockTimeoutError,
   RefreshError,
+  type LoginRef,
   type RefreshTokenResult,
   type SlotLiveToken,
   type Vault,
@@ -71,6 +74,7 @@ export interface PollRefreshEngine {
  *  `StoredAccount`, so production wires `vault.getAccount` straight through. */
 export interface AccountIdentityRow {
   accountUuid?: string;
+  organizationUuid?: string;
   quarantined: boolean;
   quarantineReason?: string;
 }
@@ -126,6 +130,15 @@ interface RefreshAttemptState {
  *  dedicated class so the quiet unreadable-bundle fallbacks can never swallow it. */
 class IdentityMismatchError extends Error {}
 
+// Two logins of one account differ only by organization, so that is what a mismatch names.
+function describeLogin(login: LoginRef | undefined, other: LoginRef | undefined): string {
+  // eslint-disable-next-line local/login-id-reads -- the id is shown in the quarantine reason
+  const account = String(login?.accountUuid);
+  return isOtherLogin({ accountUuid: login?.accountUuid }, { accountUuid: other?.accountUuid })
+    ? account
+    : `${account} in organization ${String(login?.organizationUuid)}`;
+}
+
 /**
  * Build the `getToken` function the {@link UsagePoller} is wired with. Returns the account's
  * access token when the vault copy is usable AND provably belongs to the account; otherwise
@@ -150,15 +163,9 @@ export function createPollTokenGetter(
     row: AccountIdentityRow | undefined,
   ): Promise<string | undefined> => {
     const bundle = await options.vault.readBundle(accountId);
-    const bundleUuid = bundle.oauthAccount?.accountUuid;
     // Both sides must exist to compare — an uncaptured identity is unverifiable, not guilty.
-    if (
-      identity !== undefined &&
-      row?.accountUuid !== undefined &&
-      bundleUuid !== undefined &&
-      bundleUuid !== row.accountUuid
-    ) {
-      const reason = `vault bundle identity mismatch (bundle ${bundleUuid} != registry ${row.accountUuid})`;
+    if (identity !== undefined && contradictsLogin(bundle.oauthAccount, row)) {
+      const reason = `vault bundle identity mismatch (bundle ${describeLogin(bundle.oauthAccount, row)} != registry ${describeLogin(row, bundle.oauthAccount)})`;
       await identity.quarantine(accountId, reason);
       throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
     }
@@ -199,10 +206,14 @@ export function createPollTokenGetter(
     } catch {
       return token; // network/parse failure: fail open
     }
-    const account = (body as { account?: { uuid?: unknown } } | undefined)?.account;
-    const liveUuid = typeof account?.uuid === 'string' ? account.uuid : undefined;
-    if (liveUuid === undefined || liveUuid === row.accountUuid) return token; // drift or match
-    const reason = `token ownership mismatch (profile account ${liveUuid} != registry ${row.accountUuid})`;
+    const profile = body as
+      { account?: { uuid?: unknown }; organization?: { uuid?: unknown } } | undefined;
+    const live = {
+      accountUuid: profile?.account?.uuid,
+      organizationUuid: profile?.organization?.uuid,
+    };
+    if (!contradictsLogin(live, row)) return token; // drift or match
+    const reason = `token ownership mismatch (profile account ${describeLogin(live, row)} != registry ${describeLogin(row, live)})`;
     await identity.quarantine(accountId, reason);
     throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
   };
@@ -227,13 +238,8 @@ export function createPollTokenGetter(
     const slotLive = await options.engine.liveSlotToken(accountId).catch(() => undefined);
     if (slotLive !== undefined) {
       // Local identity check: the slot's own identity block must name the account it is filed under.
-      if (
-        identity !== undefined &&
-        row?.accountUuid !== undefined &&
-        slotLive.accountUuid !== undefined &&
-        slotLive.accountUuid !== row.accountUuid
-      ) {
-        const reason = `slot identity mismatch (slot ${slotLive.accountUuid} != registry ${row.accountUuid})`;
+      if (identity !== undefined && contradictsLogin(slotLive, row)) {
+        const reason = `slot identity mismatch (slot ${describeLogin(slotLive, row)} != registry ${describeLogin(row, slotLive)})`;
         await identity.quarantine(accountId, reason);
         throw new IdentityMismatchError(`${reason} - quarantined; run cctl accounts relogin`);
       }

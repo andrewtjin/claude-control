@@ -159,6 +159,7 @@ export interface SlotLiveToken {
   /** The identity block's account uuid for that slot, when readable — used for the local
    *  bundle-vs-registry identity check before the token is handed to the poller. */
   accountUuid?: string;
+  organizationUuid?: string;
 }
 
 /**
@@ -275,7 +276,7 @@ export interface SessionLease {
  *  content needs, so a build that cannot honor a kind of rule refuses the file instead of ignoring
  *  it: 4 while a parallel session exists, else 3 while some rule carries an alias scope, else 2. */
 export interface RulesFile {
-  schemaVersion: 2 | 3 | 4;
+  schemaVersion: 2 | 3 | 4 | 5;
   /** Bumped on every write; the guard snapshot (see {@link FolderBindingSnapshot}) carries it so a
    *  stale snapshot can be detected. */
   generation: number;
@@ -510,6 +511,7 @@ export interface PendingImportAccount {
   label: string;
   /** Its login, by which a slot already running that login recognizes it once it is stored. */
   accountUuid?: string;
+  organizationUuid?: string;
   /** Whether it arrives with tokens; without, it is stored quarantined (no slot can move to it). */
   withTokens: boolean;
   autoSwitchExcluded?: boolean;
@@ -527,7 +529,7 @@ export interface PlanImportRulesOptions extends ImportRulesOptions {
   pending?: readonly PendingImportAccount[];
   /** Logins the import gives accounts already stored that record none yet: a slot running such a
    *  login unrecognized holds that account once the import has run. */
-  logins?: ReadonlyArray<{ id: string; accountUuid: string }>;
+  logins?: ReadonlyArray<{ id: string; accountUuid: string; organizationUuid?: string }>;
   /** Accounts stored here quarantined that the import gives new tokens before it writes the rules
    *  (a replaced login is always taken over a quarantined one): usable once it has run. */
   revived?: readonly string[];

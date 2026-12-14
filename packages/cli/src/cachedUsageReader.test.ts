@@ -3,21 +3,21 @@ import { createCachedUsageReader } from './cachedUsageReader.js';
 
 /** A fake of the two vault reads the reader needs. */
 function fakeVault(activeId: string | null, accountUuid?: string) {
+  const row =
+    activeId === null
+      ? undefined
+      : {
+          id: activeId,
+          label: 'standby',
+          quarantined: false,
+          createdAtMs: 0,
+          updatedAtMs: 0,
+          ...(accountUuid !== undefined ? { accountUuid } : {}),
+        };
   return {
     getActiveId: () => Promise.resolve(activeId),
-    getAccount: (id: string) =>
-      Promise.resolve(
-        id === activeId
-          ? {
-              id,
-              label: 'standby',
-              quarantined: false,
-              createdAtMs: 0,
-              updatedAtMs: 0,
-              ...(accountUuid !== undefined ? { accountUuid } : {}),
-            }
-          : undefined,
-      ),
+    getAccount: (id: string) => Promise.resolve(id === activeId ? row : undefined),
+    listAllAccounts: () => Promise.resolve(row === undefined ? [] : [row]),
   };
 }
 
@@ -51,6 +51,14 @@ describe('createCachedUsageReader', () => {
     await expect(read('acct-1')).resolves.toBeUndefined();
   });
 
+  it('refuses a cache stamped with an empty account id', async () => {
+    const read = readerWith(
+      { cachedUsageUtilization: { ...cache, accountUuid: '' } },
+      fakeVault('acct-1', 'uuid-A'),
+    );
+    await expect(read('acct-1')).resolves.toBeUndefined();
+  });
+
   it('serves an UNPROVABLE mismatch: cache without accountUuid, or vault without one', async () => {
     const unstamped = { limits: [{ kind: 'session', percent: 3 }] };
     const noCacheUuid = readerWith(
@@ -77,5 +85,54 @@ describe('createCachedUsageReader', () => {
       readFileFn: () => Promise.resolve('{not json'),
     });
     await expect(garbage('acct-1')).resolves.toBeUndefined();
+  });
+});
+
+describe('createCachedUsageReader: one account in two organizations', () => {
+  const row = (id: string, organizationUuid: string) => ({
+    id,
+    label: id,
+    quarantined: false,
+    createdAtMs: 0,
+    updatedAtMs: 0,
+    accountUuid: 'uuid-me',
+    organizationUuid,
+  });
+  const rows = [row('acct-1', 'org-a'), row('acct-2', 'org-b')];
+  const vault = {
+    getActiveId: () => Promise.resolve('acct-1'),
+    getAccount: (id: string) => Promise.resolve(rows.find((r) => r.id === id)),
+    listAllAccounts: () => Promise.resolve(rows),
+  };
+  function reader(fetchedAtMs: number, opened?: { accountId: string; startedAtMs: number }) {
+    const options = {
+      vault,
+      claudeJsonPath: 'ignored',
+      readFileFn: () =>
+        Promise.resolve(
+          JSON.stringify({ cachedUsageUtilization: { accountUuid: 'uuid-me', fetchedAtMs } }),
+        ),
+      openActivation: () => opened,
+    };
+    return createCachedUsageReader(options);
+  }
+
+  it("does not serve a cache fetched before the account went live, which may be the sibling's", async () => {
+    await expect(
+      reader(1_000, { accountId: 'acct-1', startedAtMs: 2_000 })('acct-1'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('does not serve one when it cannot tell when the account went live', async () => {
+    await expect(reader(3_000)('acct-1')).resolves.toBeUndefined();
+    await expect(
+      reader(3_000, { accountId: 'acct-2', startedAtMs: 2_000 })('acct-1'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('serves a cache fetched since the account went live', async () => {
+    await expect(
+      reader(3_000, { accountId: 'acct-1', startedAtMs: 2_000 })('acct-1'),
+    ).resolves.toEqual({ accountUuid: 'uuid-me', fetchedAtMs: 3_000 });
   });
 });

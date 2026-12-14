@@ -223,6 +223,34 @@ describe('rotation adoption refuses a token it cannot attribute', () => {
   });
 });
 
+describe('rotation adoption with one account in two organizations', () => {
+  const inOrg = (t: string, organizationUuid: string, expiresAt: number): CredentialBundle => ({
+    claudeAiOauth: { accessToken: 'at-' + t, refreshToken: 'rt-' + t, expiresAt },
+    oauthAccount: { accountUuid: 'uuid-me', emailAddress: 'me@example.com', organizationUuid },
+  });
+
+  for (const storedOther of [false, true]) {
+    it(`never adopts a newer live token into the previous row when the live block names another organization${storedOther ? ' that is stored' : ''}`, async () => {
+      const h = await harness();
+      const e = h.mk();
+      const A = await e.addAccount('work', inOrg('A', 'org-a', NOW + 2 * HOUR));
+      if (storedOther) await e.addAccount('personal', inOrg('B', 'org-b', NOW + 8 * HOUR));
+      const R = await e.addAccount('R', bundle('R', NOW + 8 * HOUR));
+      await e.activate(A.id, { force: true });
+      await h.global.writeLiveCredentials({
+        accessToken: 'at-X',
+        refreshToken: 'rt-X',
+        expiresAt: NOW + 9 * HOUR,
+      });
+      await h.global.writeOauthAccount({ accountUuid: 'uuid-me', organizationUuid: 'org-b' });
+
+      await h.mk().activate(R.id, { force: true, origin: 'auto' });
+
+      expect((await h.vault.readBundle(A.id)).claudeAiOauth.refreshToken).toBe('rt-A');
+    });
+  }
+});
+
 describe('checkSlots and repairSlots see a slot whose token and identity disagree', () => {
   it('reports it, and the repair re-seats the account the token belongs to', async () => {
     const h = await harness();
@@ -614,4 +642,75 @@ describe('the unlocked slot check racing an include', () => {
     expect(await h.mk().listRules()).toHaveLength(1);
     expect(found.filter((v) => v.kind === 'orphan_profile_login')).toEqual([]);
   });
+});
+
+describe('naming the organization in a live login once a pair forms', () => {
+  const me = { accountUuid: 'uuid-me', emailAddress: 'me@example.com' };
+  const inOrg = (t: string, organizationUuid: string): CredentialBundle => ({
+    claudeAiOauth: { accessToken: 'at-' + t, refreshToken: 'rt-' + t, expiresAt: NOW + 2 * HOUR },
+    oauthAccount: { ...me, organizationUuid },
+  });
+
+  it("never stamps the registry row's organization onto the sibling's live login", async () => {
+    const h = await harness();
+    const e = h.mk();
+    const work = await e.addAccount('work', inOrg('W', 'org-a'));
+    await h.vault.setActive(work.id);
+    await h.global.writeLiveCredentials({
+      accessToken: 'at-P',
+      refreshToken: 'rt-P',
+      expiresAt: NOW + 2 * HOUR,
+    });
+    await h.global.writeOauthAccount(me);
+    const personal = await e.addAccount('personal', inOrg('P', 'org-b'));
+    expect((await h.global.readOauthAccount())?.organizationUuid).toBe('org-b');
+    await h.global.writeLiveCredentials({
+      accessToken: 'at-P2',
+      refreshToken: 'rt-P2',
+      expiresAt: NOW + 5 * HOUR,
+    });
+    await h.mk().refreshToken(work.id);
+    expect(await storedTokens(h, { work: work.id, personal: personal.id })).toEqual({
+      work: 'rt-W',
+      personal: 'rt-P',
+    });
+  });
+
+  it('never stamps a live login of another account', async () => {
+    const h = await harness();
+    const e = h.mk();
+    const work = await e.addAccount('work', inOrg('W', 'org-a'));
+    await h.vault.setActive(work.id);
+    await h.global.writeLiveCredentials({
+      accessToken: 'at-X',
+      refreshToken: 'rt-X',
+      expiresAt: NOW + 2 * HOUR,
+    });
+    await h.global.writeOauthAccount({
+      accountUuid: 'uuid-other',
+      emailAddress: 'other@example.com',
+    });
+    await e.addAccount('personal', inOrg('P', 'org-b'));
+    expect((await h.global.readOauthAccount())?.organizationUuid).toBeUndefined();
+  });
+
+  for (const own of [true, false]) {
+    it(`in a folder slot, ${own ? "stamps the row's own live token" : 'leaves a token the row does not store'}`, async () => {
+      const h = await harness();
+      const work = await h.mk().addAccount('work', inOrg('W', 'org-a'));
+      const included = await h.mk().includeInFolder(await h.folder('repo'), [work.id]);
+      const seat = ruleStore(h.paths, included.rule.id);
+      expect((await seat.readLiveCredentials())?.refreshToken).toBe('rt-W');
+      if (!own) {
+        await seat.writeLiveCredentials({
+          accessToken: 'at-Z',
+          refreshToken: 'rt-Z',
+          expiresAt: NOW + 2 * HOUR,
+        });
+      }
+      await seat.writeOauthAccount(me);
+      await h.mk().addAccount('personal', inOrg('P', 'org-b'));
+      expect((await seat.readOauthAccount())?.organizationUuid).toBe(own ? 'org-a' : undefined);
+    });
+  }
 });

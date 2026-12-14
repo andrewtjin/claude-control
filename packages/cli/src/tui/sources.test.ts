@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  CredentialStore,
   InsecurePassthroughProtector,
   SwitchEngine,
   Vault,
@@ -89,6 +90,38 @@ describe('createTuiSources: each pane degrades on its own', () => {
       readOutages: () =>
         Promise.resolve({ episodes: [], open: [], logPath: join(dataDir, 'exhaustion.jsonl') }),
     });
+
+  it('shows the shared-pool note after the line saying the account was added', async () => {
+    const sources = createTuiSources({
+      engine,
+      readOutages: () =>
+        Promise.resolve({ episodes: [], open: [], logPath: join(dataDir, 'exhaustion.jsonl') }),
+      loginWindow: async (dir) => {
+        const store = new CredentialStore({
+          claudeDir: dir,
+          credentialsPath: join(dir, '.credentials.json'),
+          claudeJsonPath: join(dir, '.claude.json'),
+          vaultDir: dirname(dir),
+        });
+        await store.writeLiveCredentials({
+          ...login('seat').claudeAiOauth,
+          subscriptionType: 'team',
+        });
+        await store.writeOauthAccount(login('seat').oauthAccount!);
+        return undefined;
+      },
+    });
+    try {
+      const { message } = await sources.addAccount('seat');
+      expect(message).toMatch(/^Added seat \(/);
+      expect(message).toContain(
+        ' note: "seat" is an organization seat in the shared pool. Auto-switch can move',
+      );
+      expect(message).not.toContain('\n');
+    } finally {
+      sources.close?.();
+    }
+  });
 
   it('lists the accounts from the vault when the usage database cannot be read', async () => {
     await mkdir(dataDir, { recursive: true });

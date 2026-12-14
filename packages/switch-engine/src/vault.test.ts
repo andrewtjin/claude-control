@@ -732,6 +732,18 @@ describe('one name, one login: addAccount refusals', () => {
     expect(await v.listAccounts()).toHaveLength(1);
   });
 
+  it('says how to add the same account in another organization', async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await expect(v.addAccount('again', orgBundle('w2', 'org-a'))).rejects.toMatchObject({
+      code: 'login_stored',
+      message:
+        `this login is account ${work.id} ("work"), which is already stored; run ` +
+        "`cctl accounts relogin 'work'` to refresh it instead of adding a duplicate; to add the " +
+        "same account's login in another organization, choose that organization on the sign-in page",
+    });
+  });
+
   it('still adds a new login under a new label, and trims the label', async () => {
     const v = await vault();
     await v.addAccount('work-2', bundle('a'));
@@ -743,6 +755,211 @@ describe('one name, one login: addAccount refusals', () => {
   it('refuses an empty label', async () => {
     const v = await vault();
     await expect(v.addAccount('   ', bundle('a'))).rejects.toThrow('a label cannot be empty');
+  });
+
+  it("stores a stored account's login in another organization as a second row", async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    const personal = await v.addAccount('personal', orgBundle('p', 'org-b'));
+    expect((await v.listAccounts()).map((a) => [a.id, a.organizationUuid])).toEqual([
+      [work.id, 'org-a'],
+      [personal.id, 'org-b'],
+    ]);
+    expect((await v.readBundle(personal.id)).claudeAiOauth.accessToken).toBe('p');
+  });
+
+  it('still refuses the same account in the same organization', async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await expect(v.addAccount('again', orgBundle('w2', 'org-a'))).rejects.toMatchObject({
+      code: 'login_stored',
+      message: expect.stringContaining(`this login is account ${work.id} ("work")`) as unknown,
+    });
+    expect(await v.listAccounts()).toHaveLength(1);
+  });
+
+  it('refuses the account when the stored row records no organization, naming the relogin', async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', undefined));
+    const err = await v.addAccount('personal', orgBundle('p', 'org-b')).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(VaultError);
+    expect((err as VaultError).code).toBe('login_stored');
+    expect((err as Error).message).toContain(`this login is account ${work.id} ("work")`);
+    expect((err as Error).message).toContain('records no organization');
+    expect((err as Error).message).toMatch(/cctl accounts relogin .*work/);
+    expect(await v.listAccounts()).toHaveLength(1);
+  });
+
+  it('adds a pending account of another organization, and refuses one of the same', async () => {
+    const v = await vault();
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    const me = { accountUuid: 'uuid-me', emailAddress: 'me@example.com' };
+    await v.addPendingAccount('personal', { ...me, organizationUuid: 'org-b' }, 'waiting');
+    await expect(
+      v.addPendingAccount('again', { ...me, organizationUuid: 'org-a' }, 'waiting'),
+    ).rejects.toThrow('which is already stored');
+    expect((await v.listAccounts()).map((a) => a.label)).toEqual(['work', 'personal']);
+  });
+
+  it('says how to add a pending account of another organization when refusing one', async () => {
+    const v = await vault();
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    await expect(
+      v.addPendingAccount(
+        'again',
+        { accountUuid: 'uuid-me', organizationUuid: 'org-a' },
+        'waiting',
+      ),
+    ).rejects.toThrow(
+      "which is already stored; to add the same account's login in another organization, " +
+        'choose that organization on the sign-in page',
+    );
+  });
+});
+
+function orgBundle(access: string, organization: string | undefined): CredentialBundle {
+  return {
+    claudeAiOauth: { accessToken: access, refreshToken: 'r-' + access, expiresAt: 999 },
+    oauthAccount: {
+      accountUuid: 'uuid-me',
+      emailAddress: 'me@example.com',
+      ...(organization !== undefined ? { organizationUuid: organization } : {}),
+    },
+  };
+}
+
+describe('a bundle write that would first store one account in two organizations', () => {
+  it('never asks the pair check: the tokens are stored and the row gains its ids', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ce-vault-'));
+    dirs.push(dir);
+    let asked = 0;
+    const v = new Vault(
+      join(dir, 'vault'),
+      new InsecurePassthroughProtector(),
+      () => 1000,
+      noopLogger,
+      process.platform,
+      () => {
+        asked += 1;
+        return Promise.resolve('an older cctl would next read this vault');
+      },
+    );
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    const legacy = await v.addAccount('legacy', {
+      claudeAiOauth: { accessToken: 'l', refreshToken: 'r-l', expiresAt: 999 },
+      oauthAccount: { emailAddress: 'me@example.com' },
+    });
+    await v.writeBundle(legacy.id, orgBundle('l2', 'org-b'));
+    expect(asked).toBe(0);
+    expect(await v.getAccount(legacy.id)).toMatchObject({
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-b',
+    });
+    expect((await v.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('l2');
+    const tag = (
+      JSON.parse(await readFile(join(dir, 'vault', 'groups.json'), 'utf8')) as {
+        schemaVersion: unknown;
+      }
+    ).schemaVersion;
+    expect(tag).toBe(5);
+  });
+});
+
+describe('a pair check that cannot run', () => {
+  it('refuses an add saying the versions could not be checked', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ce-vault-'));
+    dirs.push(dir);
+    const v = new Vault(
+      join(dir, 'vault'),
+      new InsecurePassthroughProtector(),
+      () => 1000,
+      noopLogger,
+      process.platform,
+      () => Promise.reject(new Error('profile unreadable')),
+    );
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    await expect(v.addAccount('personal', orgBundle('p', 'org-b'))).rejects.toMatchObject({
+      code: 'pair_blocked',
+      message: 'the installed cctl versions could not be checked. Nothing was changed.',
+    });
+  });
+});
+
+describe('the refusal of an add whose stored row records no organization', () => {
+  it('points at the relogin alone, not at choosing another organization', async () => {
+    const v = await vault();
+    await v.addAccount('work', orgBundle('w', undefined));
+    const err = await v.addAccount('personal', orgBundle('p', 'org-b')).catch((e: unknown) => e);
+    expect((err as Error).message).toContain('records no organization');
+    expect((err as Error).message).not.toContain('choose that organization on the sign-in page');
+  });
+});
+
+describe('a bundle write whose identity block carries an empty id', () => {
+  it("leaves the row's account id alone", async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: { accountUuid: '', emailAddress: 'x@example.com' },
+    });
+    expect((await v.getAccount(work.id))?.accountUuid).toBe('uuid-me');
+  });
+
+  it('applies nothing of a block naming an empty account id and another address', async () => {
+    const v = await vault();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: { accountUuid: '', emailAddress: 'someone-else@example.com' },
+    });
+    expect((await v.getAccount(work.id))?.emailAddress).toBe('me@example.com');
+  });
+
+  it('leaves the organization of one row of a pair alone, so the pair and its tag survive', async () => {
+    const { v, registryPath } = await vaultAt();
+    const rulesPath = join(registryPath, '..', 'groups.json');
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.addAccount('personal', orgBundle('p', 'org-b'));
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: {
+        accountUuid: 'uuid-me',
+        emailAddress: 'me@example.com',
+        organizationUuid: '',
+      },
+    });
+    const row = await v.getAccount(work.id);
+    const tag = (JSON.parse(await readFile(rulesPath, 'utf8')) as { schemaVersion: unknown })
+      .schemaVersion;
+    const report = await v.dedupeAccounts();
+    expect({
+      org: row?.organizationUuid,
+      tag,
+      merged: report.merged.length,
+      left: (await v.listAccounts()).map((a) => a.label),
+    }).toEqual({ org: 'org-a', tag: 5, merged: 0, left: ['work', 'personal'] });
+  });
+});
+
+describe('a bundle write naming the same account in another organization', () => {
+  it('leaves the row as it is', async () => {
+    const { v, registryPath } = await vaultAt();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    const before = await readFile(registryPath, 'utf8');
+    await v.writeBundle(work.id, {
+      claudeAiOauth: { accessToken: 'w2', refreshToken: 'r-w2', expiresAt: 999 },
+      oauthAccount: {
+        accountUuid: 'uuid-me',
+        emailAddress: 'other@example.com',
+        organizationUuid: 'org-b',
+      },
+    });
+    expect(await readFile(registryPath, 'utf8')).toBe(before);
+    expect(await v.getAccount(work.id)).toMatchObject({
+      organizationUuid: 'org-a',
+      emailAddress: 'me@example.com',
+    });
   });
 });
 
@@ -912,6 +1129,63 @@ describe('dedupeAccounts: rows an older build let through', () => {
     expect(first.merged).toHaveLength(1);
     expect(first.relabelled).toHaveLength(1);
     expect(await v.dedupeAccounts()).toEqual({ merged: [], relabelled: [] });
+  });
+
+  async function emptyRegistry(): Promise<Vault> {
+    const v = await vault();
+    await v.removeAccount((await v.addAccount('seed', bundle('s'))).id);
+    return v;
+  }
+
+  it('keeps both logins of one account in two organizations', async () => {
+    const v = await emptyRegistry();
+    const work = await smuggle(v, {
+      label: 'work',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-a',
+    });
+    const personal = await smuggle(v, {
+      label: 'personal',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-b',
+      createdAtMs: 5_000,
+    });
+    expect(await v.dedupeAccounts()).toEqual({ merged: [], relabelled: [] });
+    expect((await v.listAccounts()).map((a) => a.id)).toEqual([work, personal]);
+  });
+
+  it('still merges one organization stored twice', async () => {
+    const v = await emptyRegistry();
+    const older = await smuggle(v, {
+      label: 'work',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-a',
+    });
+    const newer = await smuggle(v, {
+      label: 'work',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-a',
+      createdAtMs: 5_000,
+    });
+    const personal = await smuggle(v, {
+      label: 'personal',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-b',
+    });
+    const report = await v.dedupeAccounts();
+    expect(report.merged).toEqual([{ label: 'work', keptId: newer, removedId: older }]);
+    expect((await v.listAccounts()).map((a) => a.id)).toEqual([newer, personal]);
+  });
+
+  it('leaves a row that records no organization alone beside two that record theirs', async () => {
+    const v = await emptyRegistry();
+    const ids = [
+      await smuggle(v, { label: 'work', accountUuid: 'uuid-me', organizationUuid: 'org-a' }),
+      await smuggle(v, { label: 'personal', accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+      await smuggle(v, { label: 'standby', accountUuid: 'uuid-me', createdAtMs: 5_000 }),
+    ];
+    expect(await v.dedupeAccounts()).toEqual({ merged: [], relabelled: [] });
+    expect((await v.listAccounts()).map((a) => a.id)).toEqual(ids);
   });
 });
 

@@ -236,16 +236,20 @@ export function createTuiSources(deps: TuiSourceDeps): TuiSources {
     setExcluded: (id, excluded) => setExcluded(id, excluded, ctx),
     renameAccount: (id, label) => renameAccount(id, label, ctx),
     removeAccount: (id, label) => removeAccount(id, ctx, { label }),
-    addAccount: (label, onStored) =>
-      addAccount(
+    addAccount: async (label, onStored) => {
+      const added = await addAccount(
         label,
         {
           fresh: true,
           loginWindow: deps.loginWindow ?? claudeLoginWindow,
-          ...(onStored !== undefined ? { onAdded: (added) => onStored(added.message) } : {}),
+          ...(onStored !== undefined ? { onAdded: (outcome) => onStored(outcome.message) } : {}),
         },
         ctx,
-      ),
+      );
+      // The view wraps one paragraph; the note's own line breaks are for the plain command.
+      const note = added.note?.replace(/\s*\n\s*/g, ' ');
+      return { message: note === undefined ? added.message : `${added.message} ${note}` };
+    },
     repoll: (): Promise<UsageRepollResult> => callDaemonUsageRepoll(undefined, deps.daemonClient),
     close: () => reader.close(),
   };

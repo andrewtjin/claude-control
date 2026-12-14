@@ -2,7 +2,12 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SwitchEngine, type ExchangeFn, type RefreshFn } from './switchEngine.js';
+import {
+  SwitchEngine,
+  importIdentityRefusal,
+  type ExchangeFn,
+  type RefreshFn,
+} from './switchEngine.js';
 import { InsecurePassthroughProtector } from './dpapi.js';
 import { CredentialStore } from './credentialStore.js';
 import { METADATA_BACKFILL_RETRY_MS, Vault } from './vault.js';
@@ -16,7 +21,7 @@ import {
   LockTimeoutError,
 } from './errors.js';
 import { acquireLock } from './lock.js';
-import type { ClaudeOauth, CredentialBundle } from './types.js';
+import type { ClaudeOauth, CredentialBundle, OauthAccount } from './types.js';
 import type { Logger } from './logger.js';
 
 // A seam to make one atomic write's `rename` fail the way a Windows sharing violation does — the
@@ -207,6 +212,23 @@ describe('captureCurrentLogin', () => {
         detail: 'adopted the current login',
       },
     ]);
+  });
+});
+
+describe('a plain add of a login already stored', () => {
+  it('names the switch, and how to add the account in another organization', async () => {
+    const h = await harness();
+    const a = bundleFor('A', NOW + HOUR);
+    await h.credStore.writeLiveCredentials(a.claudeAiOauth);
+    await h.credStore.writeOauthAccount(a.oauthAccount!);
+    await h.engine.captureCurrentLogin('work');
+    await expect(h.engine.captureCurrentLogin('again')).rejects.toMatchObject({
+      code: 'login_stored',
+      message: expect.stringContaining(
+        "instead of adding it again; to add the same account's login in another organization, " +
+          'choose that organization on the sign-in page',
+      ) as unknown,
+    });
   });
 });
 
@@ -671,15 +693,14 @@ describe('reauthenticate (authorization-code re-login)', () => {
   });
 
   it('still applies the identity fields the exchange DID report', async () => {
-    // The other half of the merge: preserving the stored block must not freeze it. A renamed
-    // address or a moved organization is a legitimately changed fact and has to land.
+    // The other half of the merge: a renamed address or organization is a changed fact and has to land.
     const moved: ExchangeFn = () =>
       Promise.resolve({
         claudeAiOauth: oauth('reauthed-A', NOW + HOUR, 'reauthed-r-A'),
         oauthAccount: {
           accountUuid: 'uuid-A',
           emailAddress: 'new@x.com',
-          organizationUuid: 'org-new',
+          organizationUuid: 'org-old',
           organizationName: 'New Org',
         },
       });
@@ -689,7 +710,7 @@ describe('reauthenticate (authorization-code re-login)', () => {
     const { account } = await h.engine.reauthenticate(existing.id, params);
 
     expect(account.emailAddress).toBe('new@x.com');
-    expect(account.organizationUuid).toBe('org-new');
+    expect(account.organizationUuid).toBe('org-old');
     expect((await h.vault.readBundle(existing.id)).oauthAccount?.organizationName).toBe('New Org');
     // ...while the fields it stayed silent about are still the stored ones.
     expect(account.billingType).toBe('stripe_subscription');
@@ -1950,4 +1971,674 @@ describe('how an opportunistic repair reports that it could not run', () => {
       h.logs.some((l) => l.level === 'warn' && l.msg === 'duplicate-account check did not run'),
     ).toBe(true);
   });
+});
+
+function me(organizationUuid?: string, organizationName?: string): OauthAccount {
+  return {
+    accountUuid: 'uuid-me',
+    emailAddress: 'me@example.com',
+    ...(organizationUuid !== undefined ? { organizationUuid } : {}),
+    ...(organizationName !== undefined ? { organizationName } : {}),
+  };
+}
+function orgBundle(access: string, organizationUuid: string): CredentialBundle {
+  return { claudeAiOauth: oauth(access, NOW + HOUR), oauthAccount: me(organizationUuid) };
+}
+
+describe('re-login of one account held in two organizations', () => {
+  let reported: OauthAccount = me();
+  const reportedLogin = (): ExchangeFn => () =>
+    Promise.resolve({ claudeAiOauth: oauth('NEW', NOW + 10 * HOUR), oauthAccount: reported });
+
+  async function vaultBytes(h: Harness): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const name of ['accounts.json', 'groups.json']) {
+      out[name] = await readFile(join(h.paths.vaultDir, name), 'utf8').catch(() => '');
+    }
+    for (const a of await h.vault.listAllAccounts()) {
+      out[a.id] = (await readFile(join(h.paths.vaultDir, a.id, 'cred.enc'))).toString('base64');
+    }
+    return out;
+  }
+
+  const flows: Array<[string, (h: Harness, accountId: string) => Promise<unknown>]> = [
+    [
+      'a capture in a config dir',
+      async (h, accountId) => {
+        const dir = join(h.paths.claudeDir, '..', 'relogin-capture');
+        const store = new CredentialStore({
+          claudeDir: dir,
+          credentialsPath: join(dir, '.credentials.json'),
+          claudeJsonPath: join(dir, '.claude.json'),
+          vaultDir: h.paths.vaultDir,
+        });
+        await mkdir(dir, { recursive: true });
+        await store.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+        await store.writeOauthAccount(reported);
+        return h.engine.reloginFromConfigDir(accountId, dir);
+      },
+    ],
+    [
+      'a code exchange',
+      (h, accountId) =>
+        h.engine.reauthenticate(accountId, { code: 'c', state: 's', verifier: 'v' }),
+    ],
+    [
+      'a keychain delta',
+      async (h, accountId) => {
+        await h.credStore.writeLiveCredentials(oauth('PRIOR', NOW + HOUR));
+        const prior = await h.engine.readLiveOauth();
+        const dir = join(h.paths.claudeDir, '..', 'kc-window');
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: reported }));
+        await h.credStore.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+        return h.engine.reloginFromKeychainDelta(accountId, dir, prior);
+      },
+    ],
+  ];
+
+  async function refusedUnchanged(h: Harness, work: Promise<unknown>): Promise<string> {
+    const before = await vaultBytes(h);
+    const err = await work.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(RefreshError);
+    expect((err as RefreshError).code).toBe('relogin_identity_mismatch');
+    expect(await vaultBytes(h)).toEqual(before);
+    return (err as Error).message;
+  }
+
+  for (const [flow, relogin] of flows) {
+    it(`${flow}: refuses the account's login in another organization, naming the organization step`, async () => {
+      const h = await harness(undefined, reportedLogin());
+      const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+      reported = me('org-b', 'Org B');
+      const message = await refusedUnchanged(h, relogin(h, work.id));
+      expect(message).toContain('Org B');
+      expect(message).toContain('"Select organization"');
+      expect(message).not.toContain('is a different account');
+    });
+
+    it(`${flow}: refuses a login naming no organization while another login of the account is stored`, async () => {
+      const h = await harness(undefined, reportedLogin());
+      const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+      await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+      reported = me();
+      const message = await refusedUnchanged(h, relogin(h, work.id));
+      expect(message).toContain('personal');
+      expect(message).toContain('"Select organization"');
+    });
+
+    it(`${flow}: refuses a login naming only the shared email while another login is stored`, async () => {
+      const h = await harness(undefined, reportedLogin());
+      const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+      await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+      reported = { emailAddress: 'me@example.com' };
+      const message = await refusedUnchanged(h, relogin(h, work.id));
+      expect(message).toContain('did not say which organization');
+      expect(message).toContain('sign in again');
+    });
+
+    it(`${flow}: accepts a login naming no organization when no other login of the account is stored`, async () => {
+      const h = await harness(undefined, reportedLogin());
+      const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+      reported = me();
+      await relogin(h, work.id);
+      expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('NEW');
+      expect((await h.vault.getAccount(work.id))?.organizationUuid).toBe('org-a');
+    });
+  }
+
+  it('refuses a code exchange that names nobody while another login of the account is stored', async () => {
+    const silent: ExchangeFn = () =>
+      Promise.resolve({ claudeAiOauth: oauth('NEW', NOW + 10 * HOUR) });
+    const h = await harness(undefined, silent);
+    const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+    await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+    const message = await refusedUnchanged(
+      h,
+      h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' }),
+    );
+    expect(message).toContain('did not say which organization');
+  });
+
+  it("refuses a code exchange naming an empty account id beside the row's own email", async () => {
+    const h = await harness(undefined, reportedLogin());
+    const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+    reported = { accountUuid: '', emailAddress: 'me@example.com' };
+    await refusedUnchanged(
+      h,
+      h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' }),
+    );
+  });
+
+  it('refuses a code exchange naming an empty account id and another email', async () => {
+    const h = await harness(undefined, reportedLogin());
+    const work = await h.vault.addAccount('work', orgBundle('OLD', 'org-a'));
+    reported = { accountUuid: '', emailAddress: 'someone-else@example.com' };
+    await refusedUnchanged(
+      h,
+      h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' }),
+    );
+    expect(await h.vault.getAccount(work.id)).toMatchObject({
+      accountUuid: 'uuid-me',
+      emailAddress: 'me@example.com',
+    });
+  });
+
+  it("refuses an import whose tokens are the account's login in another organization", () => {
+    const stored = { id: 'w', label: 'work', accountUuid: 'uuid-me', organizationUuid: 'org-a' };
+    expect(importIdentityRefusal(stored, me('org-b'), [stored])).toContain('another organization');
+    expect(importIdentityRefusal(stored, me('org-a'), [stored])).toBeUndefined();
+    expect(importIdentityRefusal(stored, me(), [stored])).toBeUndefined();
+    const personal = { ...stored, id: 'p', label: 'personal', organizationUuid: 'org-b' };
+    expect(importIdentityRefusal(stored, me(), [stored, personal])).toContain('"personal"');
+  });
+});
+
+describe('getActiveId with one account in two organizations in one slot', () => {
+  it('follows a live block naming the other organization when the live token is not the registry row', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', orgBundle('A', 'org-a'));
+    const personal = await h.vault.addAccount('personal', orgBundle('B', 'org-b'));
+    await h.vault.setActive(work.id);
+    await h.credStore.writeLiveCredentials(oauth('B-rotated', NOW + HOUR));
+    await h.credStore.writeOauthAccount(me('org-b'));
+    expect(await h.engine.getActiveId()).toBe(personal.id);
+  });
+
+  it('keeps the registry answer for a live block naming no organization, never the first row', async () => {
+    const h = await harness();
+    await h.vault.addAccount('work', orgBundle('A', 'org-a'));
+    const personal = await h.vault.addAccount('personal', orgBundle('B', 'org-b'));
+    await h.credStore.writeLiveCredentials(oauth('X', NOW + HOUR));
+    await h.credStore.writeOauthAccount(me());
+    expect(await h.engine.getActiveId()).toBeNull();
+    await h.vault.setActive(personal.id);
+    expect(await h.engine.getActiveId()).toBe(personal.id);
+  });
+});
+
+describe('recovery of a switch to one login of an account held in two organizations', () => {
+  for (const blockOrganization of [undefined, 'org-b']) {
+    it(`never stores the other organization's live token under the target (its block: ${String(blockOrganization)})`, async () => {
+      const h = await harness();
+      const work = await h.vault.addAccount('work', orgBundle('A', 'org-a'));
+      const block = {
+        ...me(),
+        ...(blockOrganization !== undefined ? { organizationUuid: blockOrganization } : {}),
+      };
+      const personal = await h.vault.addAccount(
+        'personal',
+        { claudeAiOauth: oauth('B', NOW + HOUR), oauthAccount: block },
+        { identity: me('org-b') },
+      );
+      expect((await h.vault.getAccount(personal.id))?.organizationUuid).toBe('org-b');
+      await h.vault.setActive(work.id);
+      await h.credStore.writeLiveCredentials(oauth('A-rotated', NOW + 5 * HOUR));
+      await h.credStore.writeOauthAccount(me('org-a'));
+      await h.intent.write({
+        phase: 'written',
+        targetId: personal.id,
+        prevActiveId: work.id,
+        hasRollback: false,
+        startedAtMs: NOW,
+      });
+      await h.vault.createRule({
+        folders: [join(h.paths.claudeDir, '..', 'proj')],
+        include: [personal.id],
+      });
+      await h.engine.recover();
+      expect({
+        personalToken: (await h.vault.readBundle(personal.id)).claudeAiOauth.accessToken,
+        liveToken: (await h.credStore.readLiveCredentials())?.accessToken,
+      }).toEqual({ personalToken: 'B', liveToken: 'A-rotated' });
+    });
+  }
+});
+
+describe('an add that would first store one account in two organizations', () => {
+  async function gated(h: Harness, reason: string | undefined) {
+    const blocker = vi.fn(() => Promise.resolve(reason));
+    const engine = new SwitchEngine({
+      paths: h.paths,
+      protector: new InsecurePassthroughProtector(),
+      clock: () => NOW,
+      lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      pairBlocker: blocker,
+    });
+    await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+    const before = await readFile(join(h.paths.vaultDir, 'accounts.json'), 'utf8');
+    const unchanged = async () => {
+      expect(await readFile(join(h.paths.vaultDir, 'accounts.json'), 'utf8')).toBe(before);
+      expect((await readdir(h.paths.vaultDir)).includes('groups.json')).toBe(false);
+    };
+    return { engine, blocker, unchanged };
+  }
+  const OLDER =
+    'the cctl at C:/npm/cctl.cmd (v1.0.4) predates storing one account in two organizations';
+
+  it('is refused, changing nothing, for a plain add of the live login', async () => {
+    const h = await harness();
+    const { engine, unchanged } = await gated(h, OLDER);
+    await h.credStore.writeLiveCredentials(oauth('P', NOW + HOUR));
+    await h.credStore.writeOauthAccount(me('org-b'));
+    await expect(engine.captureCurrentLogin('personal')).rejects.toMatchObject({
+      code: 'pair_blocked',
+      message: `${OLDER}. Nothing was changed.`,
+    });
+    await unchanged();
+  });
+
+  it('is refused for an add captured in a throwaway dir, and for a pending add', async () => {
+    const h = await harness();
+    const { engine, unchanged } = await gated(h, OLDER);
+    const dir = join(h.paths.claudeDir, '..', 'fresh');
+    const store = new CredentialStore({
+      claudeDir: dir,
+      credentialsPath: join(dir, '.credentials.json'),
+      claudeJsonPath: join(dir, '.claude.json'),
+      vaultDir: h.paths.vaultDir,
+    });
+    await mkdir(dir, { recursive: true });
+    await store.writeLiveCredentials(oauth('P', NOW + HOUR));
+    await store.writeOauthAccount(me('org-b'));
+    await expect(engine.captureFromConfigDir('personal', dir)).rejects.toMatchObject({
+      code: 'pair_blocked',
+    });
+    await expect(
+      engine.addPendingAccount('personal', { accountUuid: 'uuid-me', organizationUuid: 'org-b' }),
+    ).rejects.toMatchObject({ code: 'pair_blocked' });
+    await unchanged();
+  });
+
+  it('goes ahead when nothing would refuse it', async () => {
+    const h = await harness();
+    const { engine, blocker } = await gated(h, undefined);
+    await engine.addAccount('personal', orgBundle('P', 'org-b'));
+    expect(blocker).toHaveBeenCalledTimes(1);
+    expect((await h.vault.listAccounts()).map((a) => a.label)).toEqual(['work', 'personal']);
+  });
+
+  it('never asks for an ordinary add', async () => {
+    const h = await harness();
+    const { engine, blocker } = await gated(h, OLDER);
+    await engine.addAccount('home', bundleFor('H', NOW + HOUR));
+    await engine.addAccount('work-again', orgBundle('W2', 'org-a')).catch(() => undefined);
+    expect(blocker).not.toHaveBeenCalled();
+  });
+});
+
+describe('a vault holding no account in two organizations behaves as before', () => {
+  it('adopts a rotated live token when the bundle has no identity block and the live login none', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount(
+      'work',
+      { claudeAiOauth: oauth('OLD', NOW + HOUR) },
+      { identity: { accountUuid: 'uuid-me', emailAddress: 'me@example.com' } },
+    );
+    await h.vault.setActive(work.id);
+    await h.credStore.writeLiveCredentials(oauth('ROTATED', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('ROTATED');
+  });
+
+  it('adopts the rotation that follows a re-login whose exchange named nobody', async () => {
+    const silent: ExchangeFn = () =>
+      Promise.resolve({ claudeAiOauth: oauth('REAUTHED', NOW + 2 * HOUR) });
+    const h = await harness(undefined, silent);
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: me(),
+    });
+    await h.engine.activate(work.id);
+    await h.engine.reauthenticate(work.id, { code: 'c', state: 's', verifier: 'v' });
+    expect((await h.vault.readBundle(work.id)).oauthAccount).toBeUndefined();
+    expect(await h.credStore.readOauthAccount()).toBeUndefined();
+    await h.credStore.writeLiveCredentials(oauth('ROTATED', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('ROTATED');
+  });
+
+  async function keychainRelogin(h: Harness, accountId: string, block: OauthAccount) {
+    await h.credStore.writeLiveCredentials(oauth('PRIOR', NOW + HOUR));
+    const prior = await h.engine.readLiveOauth();
+    const dir = join(h.paths.claudeDir, '..', 'kc-relogin');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: block }));
+    await h.credStore.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+    return h.engine.reloginFromKeychainDelta(accountId, dir, prior).then(
+      () => 'accepted',
+      (e: unknown) => `refused: ${(e as Error).message}`,
+    );
+  }
+
+  it('accepts a keychain re-login whose block names only a renamed address', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: me(),
+    });
+    expect(await keychainRelogin(h, work.id, { emailAddress: 'renamed@example.com' })).toBe(
+      'accepted',
+    );
+  });
+
+  it('accepts a keychain re-login of a row with no account id, for the full block of a renamed address', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: { emailAddress: 'me@example.com' },
+    });
+    expect(
+      await keychainRelogin(h, work.id, {
+        accountUuid: 'uuid-me',
+        emailAddress: 'renamed@example.com',
+      }),
+    ).toBe('accepted');
+  });
+});
+
+describe('a row cctl made live, beside another organization of its account', () => {
+  it('has its rotations adopted though its bundle names no organization', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount(
+      'work',
+      { claudeAiOauth: oauth('OLD', NOW + HOUR), oauthAccount: me() },
+      { identity: me('org-a') },
+    );
+    await h.vault.addAccount('personal', orgBundle('P', 'org-b'));
+    await h.engine.activate(work.id);
+    expect(await h.credStore.readOauthAccount()).toEqual(me('org-a'));
+    await h.credStore.writeLiveCredentials(oauth('ROTATED', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect(await h.engine.getActiveId()).toBe(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('ROTATED');
+  });
+});
+
+describe('a re-login that would first store one account in two organizations', () => {
+  const flows: Array<[string, (engine: SwitchEngine, h: Harness, id: string) => Promise<unknown>]> =
+    [
+      [
+        'a code exchange',
+        (engine, _h, id) => engine.reauthenticate(id, { code: 'c', state: 's', verifier: 'v' }),
+      ],
+      [
+        'a capture in a config dir',
+        async (engine, h, id) => {
+          const dir = join(h.paths.claudeDir, '..', 'relogin-pair');
+          const store = new CredentialStore({
+            claudeDir: dir,
+            credentialsPath: join(dir, '.credentials.json'),
+            claudeJsonPath: join(dir, '.claude.json'),
+            vaultDir: h.paths.vaultDir,
+          });
+          await mkdir(dir, { recursive: true });
+          await store.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+          await store.writeOauthAccount(me('org-b'));
+          return engine.reloginFromConfigDir(id, dir);
+        },
+      ],
+      [
+        'a keychain delta',
+        async (engine, h, id) => {
+          await h.credStore.writeLiveCredentials(oauth('PRIOR', NOW + HOUR));
+          const prior = await engine.readLiveOauth();
+          const dir = join(h.paths.claudeDir, '..', 'kc-pair');
+          await mkdir(dir, { recursive: true });
+          await writeFile(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: me('org-b') }));
+          await h.credStore.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+          return engine.reloginFromKeychainDelta(id, dir, prior);
+        },
+      ],
+    ];
+
+  for (const [flow, relogin] of flows) {
+    it(`${flow}: asks the pair check, and its objection refuses, changing nothing`, async () => {
+      let asked = 0;
+      const h = await harness();
+      const engine = new SwitchEngine({
+        paths: h.paths,
+        protector: new InsecurePassthroughProtector(),
+        clock: () => NOW,
+        lockOptions: { timeoutMs: 2000, pollMs: 10 },
+        exchange: () =>
+          Promise.resolve({
+            claudeAiOauth: oauth('NEW', NOW + 10 * HOUR),
+            oauthAccount: me('org-b'),
+          }),
+        pairBlocker: () => {
+          asked += 1;
+          return Promise.resolve('an older cctl would next read this vault');
+        },
+      });
+      await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+      const legacy = await h.vault.addAccount('legacy', {
+        claudeAiOauth: oauth('L', NOW + HOUR),
+        oauthAccount: { emailAddress: 'me@example.com' },
+      });
+      const rowBefore = await h.vault.getAccount(legacy.id);
+      await expect(relogin(engine, h, legacy.id)).rejects.toMatchObject({
+        code: 'pair_blocked',
+        message: 'an older cctl would next read this vault. Nothing was changed.',
+      });
+      expect(asked).toBe(1);
+      expect(await h.vault.getAccount(legacy.id)).toEqual(rowBefore);
+      expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('L');
+    });
+  }
+});
+
+describe('the pair check never costs a token that was obtained', () => {
+  function checkedEngine(h: Harness, refreshed: string[]): SwitchEngine {
+    return new SwitchEngine({
+      paths: h.paths,
+      protector: new InsecurePassthroughProtector(),
+      pairBlocker: () => Promise.resolve('the cctl at /usr/bin/cctl (v1.0.5) predates it'),
+      refresh: (cur) => {
+        refreshed.push(cur.refreshToken);
+        return Promise.resolve({
+          ...cur,
+          accessToken: 'NET-' + cur.accessToken,
+          refreshToken: 'r-NET-' + cur.accessToken,
+          expiresAt: NOW + 8 * HOUR,
+        });
+      },
+      clock: () => NOW,
+      refreshSkewMs: 5 * 60 * 1000,
+      minSwitchIntervalMs: 0,
+      lockOptions: { timeoutMs: 2000, pollMs: 10 },
+    });
+  }
+
+  // A row predating metadata capture whose bundle names the account in org-b, beside work in org-a.
+  async function legacyBeside(h: Harness): Promise<string> {
+    const legacy = await h.vault.addAccount('legacy', {
+      claudeAiOauth: oauth('L', NOW + 60_000),
+      oauthAccount: me('org-b'),
+    });
+    const file = join(h.paths.vaultDir, 'accounts.json');
+    const reg = JSON.parse(await readFile(file, 'utf8')) as { accounts: Record<string, unknown>[] };
+    for (const row of reg.accounts) {
+      for (const key of ['accountUuid', 'organizationUuid', 'emailAddress', 'metadataRev']) {
+        delete row[key];
+      }
+    }
+    await writeFile(file, JSON.stringify(reg, null, 2));
+    await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+    return legacy.id;
+  }
+
+  it('stores the rotated token of a network refresh, and the row gains its ids', async () => {
+    const h = await harness();
+    const legacy = await legacyBeside(h);
+    const refreshed: string[] = [];
+    await checkedEngine(h, refreshed).refreshToken(legacy);
+    expect(refreshed).toEqual(['r-L']);
+    expect((await h.vault.readBundle(legacy)).claudeAiOauth.refreshToken).toBe('r-NET-L');
+    expect((await h.vault.getAccount(legacy))?.organizationUuid).toBe('org-b');
+  });
+
+  it('lets a switch to that row go through', async () => {
+    const h = await harness();
+    const legacy = await legacyBeside(h);
+    await expect(checkedEngine(h, []).activate(legacy)).resolves.toBeDefined();
+  });
+});
+
+describe('a row made live before it recorded its organization, once a sibling is added', () => {
+  it('keeps its rotations, adopted and carried through a switch away', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('A', NOW + HOUR),
+      oauthAccount: me(),
+    });
+    await h.engine.activate(work.id);
+    expect(await h.credStore.readOauthAccount()).toEqual(me());
+    await h.vault.syncMetadata(work.id, {
+      claudeAiOauth: oauth('A', NOW + HOUR),
+      oauthAccount: me('org-a'),
+    });
+    const personal = await h.engine.addAccount('personal', orgBundle('P', 'org-b'));
+    await h.credStore.writeLiveCredentials(oauth('A-rotated', NOW + 5 * HOUR));
+    await h.engine.refreshToken(work.id);
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('A-rotated');
+    await h.engine.activate(personal.id, { force: true });
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('A-rotated');
+  });
+});
+
+describe('a keychain re-login whose block names an empty account id', () => {
+  it('is refused as another account, as before', async () => {
+    const h = await harness();
+    const work = await h.vault.addAccount('work', {
+      claudeAiOauth: oauth('OLD', NOW + HOUR),
+      oauthAccount: me(),
+    });
+    await h.credStore.writeLiveCredentials(oauth('PRIOR', NOW + HOUR));
+    const prior = await h.engine.readLiveOauth();
+    const dir = join(h.paths.claudeDir, '..', 'kc-empty');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, '.claude.json'),
+      JSON.stringify({
+        oauthAccount: { accountUuid: '', emailAddress: 'someone-else@example.com' },
+      }),
+    );
+    await h.credStore.writeLiveCredentials(oauth('NEW', NOW + 10 * HOUR));
+    await expect(h.engine.reloginFromKeychainDelta(work.id, dir, prior)).rejects.toMatchObject({
+      code: 'relogin_identity_mismatch',
+    });
+    expect((await h.vault.readBundle(work.id)).claudeAiOauth.accessToken).toBe('OLD');
+    expect((await h.vault.getAccount(work.id))?.emailAddress).toBe('me@example.com');
+  });
+});
+
+describe('rotations of a row whose bundle gives it a second organization, under the pair check', () => {
+  for (const check of ['objects', 'throws'] as const) {
+    function checkedEngine(h: Harness): SwitchEngine {
+      return new SwitchEngine({
+        paths: h.paths,
+        protector: new InsecurePassthroughProtector(),
+        pairBlocker: () =>
+          check === 'objects'
+            ? Promise.resolve('the cctl at /usr/bin/cctl (v1.0.5) predates it')
+            : Promise.reject(new Error('lookup exploded')),
+        refresh: (cur) => Promise.resolve(cur),
+        clock: () => NOW,
+        refreshSkewMs: 5 * 60 * 1000,
+        minSwitchIntervalMs: 0,
+        lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      });
+    }
+    async function legacyBeside(h: Harness): Promise<{ legacy: string; work: string }> {
+      const legacy = await h.vault.addAccount('legacy', {
+        claudeAiOauth: oauth('L', NOW + HOUR),
+        oauthAccount: me('org-b'),
+      });
+      const file = join(h.paths.vaultDir, 'accounts.json');
+      const reg = JSON.parse(await readFile(file, 'utf8')) as {
+        accounts: Record<string, unknown>[];
+      };
+      for (const row of reg.accounts) {
+        for (const key of ['accountUuid', 'organizationUuid', 'metadataRev']) delete row[key];
+      }
+      await writeFile(file, JSON.stringify(reg, null, 2));
+      const work = await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+      return { legacy: legacy.id, work: work.id };
+    }
+
+    it(`stores the rotation adopted on refresh (check ${check})`, async () => {
+      const h = await harness();
+      const { legacy } = await legacyBeside(h);
+      const engine = checkedEngine(h);
+      await engine.activate(legacy);
+      await h.credStore.writeLiveCredentials(oauth('L-rotated', NOW + 5 * HOUR));
+      await engine.refreshToken(legacy);
+      expect((await h.vault.readBundle(legacy)).claudeAiOauth.accessToken).toBe('L-rotated');
+    });
+
+    it(`stores the rotation adopted on a switch away (check ${check})`, async () => {
+      const h = await harness();
+      const { legacy, work } = await legacyBeside(h);
+      const engine = checkedEngine(h);
+      await engine.activate(legacy);
+      await h.credStore.writeLiveCredentials(oauth('L-rotated', NOW + 5 * HOUR));
+      await engine.activate(work);
+      expect((await h.vault.readBundle(legacy)).claudeAiOauth.accessToken).toBe('L-rotated');
+    });
+  }
+});
+
+describe("an import that keeps a row's newer tokens but would name its second organization", () => {
+  for (const check of ['objects', 'throws', 'none'] as const) {
+    it(`asks the pair check once, and ${check === 'none' ? 'imports as before' : 'is refused, changing nothing'} (check ${check})`, async () => {
+      const h = await harness();
+      let asked = 0;
+      const engine = new SwitchEngine({
+        paths: h.paths,
+        protector: new InsecurePassthroughProtector(),
+        pairBlocker: () => {
+          asked += 1;
+          if (check === 'none') return Promise.resolve(undefined);
+          return check === 'objects'
+            ? Promise.resolve('the cctl at /usr/bin/cctl (v1.0.5) predates it')
+            : Promise.reject(new Error('lookup exploded'));
+        },
+        clock: () => NOW,
+        lockOptions: { timeoutMs: 2000, pollMs: 10 },
+      });
+      const legacy = await h.vault.addAccount('legacy', {
+        claudeAiOauth: oauth('L', NOW + 5 * HOUR),
+        oauthAccount: { emailAddress: 'me@example.com' },
+      });
+      await h.vault.addAccount('work', orgBundle('W', 'org-a'));
+      const snapshot = async (): Promise<Record<string, string>> => {
+        const out: Record<string, string> = {};
+        for (const name of await readdir(h.paths.vaultDir, { recursive: true })) {
+          const file = String(name);
+          if (file.includes('.lock') || file === 'token-prints.json') continue;
+          const bytes = await readFile(join(h.paths.vaultDir, file)).catch(() => undefined);
+          if (bytes !== undefined) out[file] = bytes.toString('base64');
+        }
+        return out;
+      };
+      const before = await snapshot();
+      const outcome = engine.importBundle(legacy.id, {
+        claudeAiOauth: oauth('IMPORTED', NOW + HOUR),
+        oauthAccount: me('org-b'),
+      });
+      if (check === 'none') {
+        await expect(outcome).resolves.toMatchObject({ replaced: false, reason: 'stored_newer' });
+        expect((await h.vault.getAccount(legacy.id))?.organizationUuid).toBe('org-b');
+      } else {
+        await expect(outcome).rejects.toMatchObject({ code: 'pair_blocked' });
+        expect(await snapshot()).toEqual(before);
+      }
+      expect(asked).toBe(1);
+      expect((await h.vault.readBundle(legacy.id)).claudeAiOauth.accessToken).toBe('L');
+    });
+  }
 });

@@ -24,6 +24,7 @@ import {
   canonicalizeFolder,
   parsePastedCode,
   resolveAccountRef,
+  holdsAccountInTwoOrganizations,
   isLeaseRule,
   leaseRuleId,
   type AccountView,
@@ -78,6 +79,7 @@ import {
   AccountActionError,
   NO_LIVE_LOGIN,
   addAccount,
+  organizationHint,
   removeAccount,
   renameAccount,
   runAccountAction,
@@ -667,6 +669,9 @@ export function buildProgram(): Command {
       const folderChecks = await checkFolderRules(engine, paths, cliLeaseProbe(paths));
       const rules = await engine.listRules().catch(() => [] as FolderRule[]);
       const hasLeases = rules.some(isLeaseRule);
+      const twoOrganizations = holdsAccountInTwoOrganizations(
+        await engine.listAllAccounts().catch(() => []),
+      );
       checks.push(
         ...folderChecks,
         checkDaemonFolderRules(report, heartbeat),
@@ -681,6 +686,13 @@ export function buildProgram(): Command {
           heartbeat,
           hasLeases,
           hasLeases ? olderInstallReason() : undefined,
+        ),
+        checkDaemonScopeSupport(
+          'organizations',
+          report,
+          heartbeat,
+          twoOrganizations,
+          twoOrganizations ? olderInstallReason(undefined, 'organizations') : undefined,
         ),
         checkVersionSkew(VERSION, daemonBuild, heartbeat.state === 'alive'),
       );
@@ -1633,7 +1645,8 @@ async function reloginAccount(ref: string): Promise<void> {
       `Re-logging in "${account.label}" (${account.id}). A throwaway Claude window will open.\n` +
         '  1. /login - pick the SAME account this entry belongs to (attribution is preserved).\n' +
         '  2. Send one short message so the login completes.\n' +
-        '  3. /exit\n\n',
+        '  3. /exit\n' +
+        `${await organizationHint(engine, account)}\n`,
     );
     const run = spawnSync('claude', [], {
       stdio: 'inherit',
@@ -1703,7 +1716,8 @@ async function reauthAccount(ref: string): Promise<void> {
     `Re-authenticating "${account.label}" (${account.id}).\n` +
       '  1. Open this URL and log in as the SAME account (attribution is preserved):\n' +
       `     ${url}\n` +
-      '  2. The page shows a code like `abc123#xyz` - copy the WHOLE thing.\n\n',
+      '  2. The page shows a code like `abc123#xyz` - copy the WHOLE thing.\n' +
+      `${await organizationHint(engine, account)}\n`,
   );
   // Read from stdin rather than an argv option on purpose: an argument would put the code into
   // shell history and `ps`. Plain line read, so a piped (non-TTY) stdin works too.

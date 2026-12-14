@@ -480,6 +480,11 @@ const SCOPE_CHECKS: Record<GatedScope, { name: string; none: string; honored: st
     none: 'no parallel session to check',
     honored: 'the running daemon reads parallel sessions',
   },
+  organizations: {
+    name: 'daemon-two-organizations',
+    none: 'no account stored in two organizations to check',
+    honored: 'the running daemon reads one account stored in two organizations',
+  },
 };
 
 /** Whether the running daemon reads a kind of rule a rules file holds right now (see

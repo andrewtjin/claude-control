@@ -20,7 +20,13 @@ import {
   MAX_RULE_ACCOUNTS,
   MAX_RULE_ALIASES,
   MAX_RULE_FOLDERS,
+  duplicateLogins,
+  holdsAccountInTwoOrganizations,
+  loginsMatching,
+  mayBeSameLogin,
+  nonEmptyText,
   sanitizeTerminalText,
+  type LoginRef,
   type AccountPlanFacts,
   type AccountView,
   type ClaudeOauth,
@@ -31,7 +37,7 @@ import {
 import { ExportFileError } from './exportEnvelope.js';
 import { findDaemonEnvSetting, type DaemonFileConfig } from './settings.js';
 
-/** One account as it travels. Members of rules point at it by `accountUuid ?? label`. */
+// One account as it travels; rule members name it by `memberRef`.
 export interface ExportedAccount {
   label: string;
   /** The account's id on the machine it was exported from. The import stores it under the same
@@ -58,8 +64,7 @@ export interface ExportedAliasScope {
   alias: string;
 }
 
-/** One rule as it travels: its scopes and its members, each member as `accountUuid ?? label` of an
- *  exported account. */
+// One rule as it travels: its scopes, and its members as the `memberRef` of exported accounts.
 export interface ExportedRule {
   label: string;
   /** The rule's identity across machines: its origin, or for a rule made by hand, its id (see
@@ -103,10 +108,26 @@ export interface ExportSource {
   platform: NodeJS.Platform;
 }
 
-/** How a rule member is named in the file: its login when known (stable across machines), else
- *  its label. */
-export function memberRef(account: Pick<AccountView, 'accountUuid' | 'label'>): string {
-  return account.accountUuid ?? account.label;
+// A member's login when known (stable across machines), else its label; see memberLogin.
+function memberRef(
+  account: Pick<AccountView, 'accountUuid' | 'organizationUuid' | 'label'>,
+  all: readonly Pick<AccountView, 'accountUuid' | 'organizationUuid'>[],
+): string {
+  const twice = holdsAccountInTwoOrganizations(
+    loginsMatching(all, { accountUuid: account.accountUuid }),
+  );
+  if (account.accountUuid === undefined) return account.label;
+  if (twice && account.organizationUuid === undefined) return account.label;
+  // eslint-disable-next-line local/login-id-reads -- the ref is the id itself, written to the file
+  return twice ? `${account.accountUuid}/${account.organizationUuid}` : account.accountUuid;
+}
+
+// `<account>/<organization>` when the exporting machine holds the account twice, else `<account>`.
+export function memberLogin(ref: string): LoginRef {
+  const slash = ref.indexOf('/');
+  return slash < 0
+    ? { accountUuid: ref }
+    : { accountUuid: ref.slice(0, slash), organizationUuid: ref.slice(slash + 1) };
 }
 
 /**
@@ -120,9 +141,8 @@ export function memberRef(account: Pick<AccountView, 'accountUuid' | 'label'>): 
  */
 export function buildExportPayload(source: ExportSource): ExportPayload {
   const selected = new Set(source.accounts.map((a) => a.id));
-  const refById = new Map(
-    [...source.allAccounts, ...source.accounts].map((a) => [a.id, memberRef(a)]),
-  );
+  const everyAccount = [...source.allAccounts, ...source.accounts];
+  const refById = new Map(everyAccount.map((a) => [a.id, memberRef(a, everyAccount)]));
   const accounts: ExportedAccount[] = source.accounts.map((a) => {
     const bundle = source.bundles.get(a.id);
     const plan = bundle === undefined ? planFacts(a) : undefined;
@@ -183,10 +203,20 @@ function planFacts(account: AccountPlanFacts): AccountPlanFacts | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** The login an entry belongs to: the uuid recorded with it, else the one its tokens name. */
-export function loginOf(entry: ExportedAccount): string | undefined {
-  const fromBundle = entry.bundle?.oauthAccount?.accountUuid;
-  return entry.accountUuid ?? (typeof fromBundle === 'string' ? fromBundle : undefined);
+// The ids recorded with the entry, else the ones its tokens name.
+export function loginOf(entry: ExportedAccount): {
+  accountUuid?: string;
+  organizationUuid?: string;
+} {
+  const block = entry.bundle?.oauthAccount;
+  const login = {
+    accountUuid: entry.accountUuid ?? nonEmptyText(block?.accountUuid),
+    organizationUuid: entry.organizationUuid ?? nonEmptyText(block?.organizationUuid),
+  };
+  return {
+    ...(login.accountUuid !== undefined ? { accountUuid: login.accountUuid } : {}),
+    ...(login.organizationUuid !== undefined ? { organizationUuid: login.organizationUuid } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -379,9 +409,12 @@ function parsePlan(value: unknown, where: string): AccountPlanFacts {
 function parseAccount(value: unknown, i: number): ExportedAccount {
   const where = `accounts[${i}]`;
   const o = obj(value, where);
-  const accountUuid = optPlain(o['accountUuid'], `${where}.accountUuid`);
+  // eslint-disable-next-line local/login-id-reads -- parsing the file's own entry
+  const accountUuid = nonEmptyText(optPlain(o['accountUuid'], `${where}.accountUuid`));
   const emailAddress = optPlain(o['emailAddress'], `${where}.emailAddress`);
-  const organizationUuid = optPlain(o['organizationUuid'], `${where}.organizationUuid`);
+  const organizationUuid = nonEmptyText(
+    optPlain(o['organizationUuid'], `${where}.organizationUuid`),
+  );
   const id = optStr(o['id'], `${where}.id`);
   if (id !== undefined && !ACCOUNT_ID_PATTERN.test(id)) bad(`${where}.id is not an account id`);
   const plan = o['plan'] === undefined ? undefined : parsePlan(o['plan'], `${where}.plan`);
@@ -403,13 +436,12 @@ function parseAccount(value: unknown, i: number): ExportedAccount {
     };
     if (b['oauthAccount'] !== undefined) {
       bundle.oauthAccount = parseIdentity(b['oauthAccount'], `${where}.bundle.oauthAccount`);
-      const bundleUuid = bundle.oauthAccount.accountUuid;
       const bundleEmail = bundle.oauthAccount.emailAddress;
       const otherLogin =
-        accountUuid !== undefined && typeof bundleUuid === 'string'
-          ? bundleUuid !== accountUuid
+        accountUuid !== undefined && typeof bundle.oauthAccount.accountUuid === 'string'
+          ? !mayBeSameLogin({ accountUuid, organizationUuid }, bundle.oauthAccount)
           : accountUuid === undefined &&
-            typeof bundleUuid !== 'string' &&
+            typeof bundle.oauthAccount.accountUuid !== 'string' &&
             emailAddress !== undefined &&
             typeof bundleEmail === 'string' &&
             bundleEmail.toLowerCase() !== emailAddress.toLowerCase();
@@ -494,18 +526,16 @@ export function parseExportPayload(text: string): ExportPayload {
   if (!PLATFORMS.has(platformText)) bad('platform is not one a cctl build runs on');
   const platform = platformText as NodeJS.Platform;
   const accounts = arr(o['accounts'], 'accounts', PAYLOAD_LIMITS.accounts).map(parseAccount);
-  const seen = new Set<string>();
   const ids = new Set<string>();
   for (const a of accounts) {
     if (a.id !== undefined) {
       if (ids.has(a.id)) bad(`the account id ${a.id} is listed twice`);
       ids.add(a.id);
     }
-    const login = loginOf(a);
-    if (login === undefined) continue;
-    if (seen.has(login)) bad(`the login ${sanitizeTerminalText(login)} is listed twice`);
-    seen.add(login);
   }
+  // eslint-disable-next-line local/login-id-reads -- named in the refusal
+  const twice = duplicateLogins(accounts.map(loginOf))[0]?.[0]?.accountUuid;
+  if (twice !== undefined) bad(`the login ${sanitizeTerminalText(twice)} is listed twice`);
   const rules = arr(o['rules'], 'rules', PAYLOAD_LIMITS.rules).map(parseRule);
   // One rule per identity: two would both be the rule an earlier import made here.
   const origins = new Set<string>();

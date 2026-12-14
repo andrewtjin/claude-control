@@ -52,6 +52,16 @@ import {
 } from './folderRules.js';
 import { sanitizeTerminalText } from './terminalSafe.js';
 import {
+  contradictsLogin,
+  duplicateLogins,
+  findLogin,
+  holdsAccountInTwoOrganizations,
+  loginsMatching,
+  mayBeSameLogin,
+  nonEmptyText,
+  type LoginRef,
+} from './login.js';
+import {
   buildFolderBindingSnapshot,
   readFolderBindingSnapshot,
   writeFolderBindingSnapshot,
@@ -163,6 +173,25 @@ function assertLabelFree(rows: StoredAccount[], label: string, exceptId: string 
   }
 }
 
+export const OTHER_ORGANIZATION_REMEDY =
+  "to add the same account's login in another organization, choose that organization on the " +
+  'sign-in page';
+
+// A login naming an organization its row lacks may be another; a relogin of the row tells.
+function storedLoginOf(
+  rows: readonly StoredAccount[],
+  login: { accountUuid?: string | undefined; organizationUuid?: string | undefined },
+): { row: StoredAccount; clause: string } | undefined {
+  const matching = loginsMatching(rows, login);
+  const row = findLogin(matching, login) ?? matching[0];
+  if (row === undefined) return undefined;
+  const unrecorded = login.organizationUuid !== undefined && row.organizationUuid === undefined;
+  return {
+    row,
+    clause: unrecorded ? '; that row records no organization, and a relogin of it records it' : '',
+  };
+}
+
 /** Refuse an origin (see {@link FolderRule.origin}) that is not a rule id, or that some rule here
  *  already answers to, as its origin or its own id: one rule per identity, so an import can never
  *  find two rules that are both the file's rule. */
@@ -194,14 +223,8 @@ function dedupeRows(
   const merged: DedupeReport['merged'] = [];
   const relabelled: DedupeReport['relabelled'] = [];
 
-  const byLogin = new Map<string, StoredAccount[]>();
-  for (const a of rows) {
-    if (a.accountUuid === undefined) continue;
-    byLogin.set(a.accountUuid, [...(byLogin.get(a.accountUuid) ?? []), a]);
-  }
   const removedIds = new Set<string>();
-  for (const group of byLogin.values()) {
-    if (group.length < 2) continue;
+  for (const group of duplicateLogins(rows)) {
     // The active row wins; absent one, the most recently CAPTURED (largest createdAtMs) — a capture
     // always writes fresh tokens, whereas updatedAtMs also moves on a metadata touch.
     const keep =
@@ -282,11 +305,14 @@ const RULES_SCHEMA_VERSION_ALIASES = 3;
  *  blind to the session running on it. Stamped 4 only while a parallel session exists, and back to
  *  3 or 2 once the last one ends. */
 const RULES_SCHEMA_VERSION_LEASES = 4;
+// Older builds key logins on the account id alone, so one account in two organizations would merge.
+const RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS = 5;
 /** Every rules schema this build reads (1 is migrated, see below). */
 export const RULES_SCHEMA_VERSIONS_READ: readonly number[] = [
   2,
   RULES_SCHEMA_VERSION_ALIASES,
   RULES_SCHEMA_VERSION_LEASES,
+  RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS,
 ];
 /** Schema tag of the set-bound groups `groups.json` held before folder rules. Still READ, and
  *  migrated to {@link RULES_SCHEMA_VERSION} in memory (written back as such on the next write). Any
@@ -625,7 +651,7 @@ function validateRulesFile(
   }
   return {
     file: {
-      schemaVersion: rulesSchemaVersionFor(rules),
+      schemaVersion: rulesSchemaVersionFor(rules, reserved),
       generation: value.generation as number,
       reserved,
       rules,
@@ -636,7 +662,11 @@ function validateRulesFile(
 
 /** The schema tag a `groups.json` holding `rules` is written with (see
  *  {@link RULES_SCHEMA_VERSION_ALIASES}). */
-function rulesSchemaVersionFor(rules: readonly FolderRule[]): RulesFile['schemaVersion'] {
+function rulesSchemaVersionFor(
+  rules: readonly FolderRule[],
+  rows: readonly StoredAccount[],
+): RulesFile['schemaVersion'] {
+  if (holdsAccountInTwoOrganizations(rows)) return RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS;
   if (rules.some(isLeaseRule)) return RULES_SCHEMA_VERSION_LEASES;
   return rules.some((r) => (r.aliases?.length ?? 0) > 0)
     ? RULES_SCHEMA_VERSION_ALIASES
@@ -874,7 +904,7 @@ function validateLegacyGroups(
     throw new VaultError(`groups.json holds ${rawGroups.length} groups (max ${MAX_RULES})`);
   }
   const seenMemberIds = new Set<string>();
-  const seenAccountUuids = new Set<string>();
+  const seenLogins: StoredAccount[] = [];
   const seenFolderKeys = new Set<string>();
   const groups: LegacyGroup[] = [];
   const extras: RulesExtras = {
@@ -896,29 +926,23 @@ function validateLegacyGroups(
       );
     }
     const members: StoredAccount[] = [];
-    // Logins this group carries. A login repeated WITHIN one group is a dedupe-able duplicate, so it
-    // is accepted; one that ALSO appears in an EARLIER group is not, so the cross-group check compares
-    // against `seenAccountUuids` (prior groups only) and this set is merged in afterward.
-    const thisGroupUuids = new Set<string>();
+    // A login repeated within one group is a dedupe-able duplicate; one in an earlier group is not.
     for (let j = 0; j < g.members.length; j += 1) {
       const member = validateMember(g.members[j], `${where}.members[${j}]`);
       if (seenMemberIds.has(member.id)) {
         throw new VaultError(`account ${member.id} appears in more than one group`);
       }
       seenMemberIds.add(member.id);
-      // Rows predating metadata capture carry no accountUuid; those are keyed by id alone (nothing to
-      // compare) rather than colliding on `undefined`.
-      if (member.accountUuid !== undefined) {
-        if (seenAccountUuids.has(member.accountUuid)) {
-          throw new VaultError(
-            `account login ${member.accountUuid} appears in more than one group`,
-          );
-        }
-        thisGroupUuids.add(member.accountUuid);
+      // Rows predating metadata capture carry no accountUuid; those have nothing to compare.
+      if (seenLogins.some((seen) => mayBeSameLogin(seen, member))) {
+        throw new VaultError(
+          // eslint-disable-next-line local/login-id-reads -- named in the refusal
+          `account login ${String(member.accountUuid)} appears in more than one group`,
+        );
       }
       members.push(member);
     }
-    for (const uuid of thisGroupUuids) seenAccountUuids.add(uuid);
+    seenLogins.push(...members);
     const activeId = g.activeId;
     if (activeId !== null) {
       if (typeof activeId !== 'string' || !members.some((m) => m.id === activeId)) {
@@ -1108,38 +1132,19 @@ function asString(value: unknown): string | undefined {
  *  Whether the block may be believed AT ALL is decided once, before any of these run — see
  *  `identityMatches`. Past that gate a changed value is a legitimately changed fact, not an
  *  intruder, so it is applied. Returns whether the row changed. */
-function setIfPresent(account: StoredAccount, key: IdentityKey, value: unknown): boolean {
-  const next = asString(value);
+function setIfPresent(account: StoredAccount, key: IdentityKey, block: OauthAccount): boolean {
+  const next = nonEmptyText(block[key]);
   if (next === undefined || account[key] === next) return false;
   account[key] = next;
   return true;
 }
 
-/** Whether a bundle's `oauthAccount` block may update this registry row at all.
- *
- *  Identity is validated ONCE, here, and on `accountUuid` alone, because that is the only field
- *  the guards downstream key on. A block whose uuid contradicts the stored one is not this
- *  account's, so NOTHING it carries may be believed: absorbing it would re-key the very row
- *  those guards compare a bundle AGAINST, and the contaminated bundle would then agree with its
- *  own row — turning a detectable mis-attribution into a permanently invisible one. Deciding
- *  this per field instead would also refuse a legitimately changed `emailAddress`, which is
- *  display metadata, not an identity gate; past this check the block is provably this account's
- *  and a renamed address should render, not be held back as if it were an intrusion.
- *
- *  An unproven block — either side missing a uuid — passes: live blocks legitimately arrive
- *  partial, and the writers that could hand over someone else's block are guarded where the
- *  handover happens (`adoptRotationIfNeeded`'s identity precedence, the relogin verb's fatal
- *  mismatch), not here.
- *
- *  The conflict is logged, not thrown: bundle writes carry rotated single-use tokens that must
- *  land no matter what, and turning a recoverable attribution problem into a failed refresh
- *  would lose one. */
+// Logged, never thrown: the guards compare bundles against this row, and a rotated token must land.
 function identityMatches(account: StoredAccount, acct: OauthAccount, log: Logger): boolean {
-  const incoming = asString(acct.accountUuid);
-  if (incoming === undefined || account.accountUuid === undefined) return true;
-  if (account.accountUuid === incoming) return true;
+  if (!contradictsLogin(account, acct)) return true;
   log.warn(
-    { accountId: account.id, stored: account.accountUuid, refused: incoming },
+    // eslint-disable-next-line local/login-id-reads -- logged for the operator
+    { accountId: account.id, stored: account.accountUuid, refused: acct.accountUuid },
     'bundle write carries a different account identity; leaving the registry row unchanged',
   );
   return false;
@@ -1206,9 +1211,9 @@ function applyBundleMetadata(
 
   if (acct === undefined) return changed;
 
-  changed = setIfPresent(account, 'accountUuid', acct.accountUuid) || changed;
-  changed = setIfPresent(account, 'emailAddress', acct.emailAddress) || changed;
-  changed = setIfPresent(account, 'organizationUuid', acct.organizationUuid) || changed;
+  changed = setIfPresent(account, 'accountUuid', acct) || changed;
+  changed = setIfPresent(account, 'emailAddress', acct) || changed;
+  changed = setIfPresent(account, 'organizationUuid', acct) || changed;
   changed =
     setOrDelete(account, 'organizationRateLimitTier', acct.organizationRateLimitTier) || changed;
   changed = setOrDelete(account, 'billingType', acct.billingType) || changed;
@@ -1242,6 +1247,7 @@ interface RegistryState {
   /** True when a reserved id (or a reserved global active id) still lingered in `accounts.json` and
    *  the next shared write must drop it. See {@link Vault.heal}. */
   needsSharedRewrite: boolean;
+  rulesTagOnDisk: number | undefined;
 }
 
 /** Every row in the one logical registry — shared rows plus the reserved rows — as a flat list, for
@@ -1249,13 +1255,12 @@ interface RegistryState {
 /** The fields of an identity that are set, ready to spread onto a row: an absent field stays
  *  absent rather than becoming an explicit `undefined` key. */
 function definedIdentity(identity: AccountIdentity): AccountIdentity {
-  return {
-    ...(identity.accountUuid !== undefined ? { accountUuid: identity.accountUuid } : {}),
-    ...(identity.emailAddress !== undefined ? { emailAddress: identity.emailAddress } : {}),
-    ...(identity.organizationUuid !== undefined
-      ? { organizationUuid: identity.organizationUuid }
-      : {}),
-  };
+  const out: AccountIdentity = {};
+  for (const key of ['accountUuid', 'emailAddress', 'organizationUuid'] as const) {
+    const value = nonEmptyText(identity[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }
 
 function allRowsOf(st: RegistryState): StoredAccount[] {
@@ -1313,7 +1318,47 @@ export class Vault {
     /** Selects the folder-key case rule for validating that no folder has two rules.
      *  A parameter (not a `process.platform` read) so a test can drive either rule. */
     private readonly platform: NodeJS.Platform = process.platform,
+    // Why one account may not yet be stored in a second organization here, or undefined.
+    private readonly pairBlocker?: () => Promise<string | undefined>,
+    // Told when a pair first forms, or a row of one gains its organization; never fails the write.
+    private readonly pairChanged?: () => Promise<void>,
   ) {}
+
+  private async notifyPairChange(
+    before: readonly LoginRef[],
+    after: readonly LoginRef[],
+    gainedOrganization: boolean,
+  ): Promise<void> {
+    if (this.pairChanged === undefined || !holdsAccountInTwoOrganizations(after)) return;
+    if (holdsAccountInTwoOrganizations(before) && !gainedOrganization) return;
+    await this.pairChanged().catch((err: unknown) => {
+      this.log.debug({ err }, 'could not name organizations in the live logins');
+    });
+  }
+
+  // Asked only by a write that would first hold one account in two organizations.
+  private async pairObjection(
+    before: readonly StoredAccount[],
+    after: readonly LoginRef[],
+  ): Promise<string | undefined> {
+    if (this.pairBlocker === undefined || holdsAccountInTwoOrganizations(before)) return undefined;
+    if (!holdsAccountInTwoOrganizations(after)) return undefined;
+    try {
+      return await this.pairBlocker();
+    } catch {
+      return 'the installed cctl versions could not be checked';
+    }
+  }
+
+  private async refuseFormingPair(
+    before: readonly StoredAccount[],
+    after: readonly LoginRef[],
+  ): Promise<void> {
+    const reason = await this.pairObjection(before, after);
+    if (reason !== undefined) {
+      throw new VaultError(`${reason}. Nothing was changed.`, { code: 'pair_blocked' });
+    }
+  }
 
   // ---- registry (non-secret) ----
 
@@ -1377,17 +1422,10 @@ export class Vault {
     // network-refresh target that would rotate the login's single-use token out from under the rule
     // slot. So a shared row whose login matches any reserved row is dropped here too.
     const reservedIds = new Set(rulesFile.reserved.map((r) => r.id));
-    const reservedUuids = new Set<string>();
-    for (const r of rulesFile.reserved) {
-      if (r.accountUuid !== undefined) reservedUuids.add(r.accountUuid);
-    }
     let needsSharedRewrite = false;
     const droppedIds = new Set<string>();
     const shared = sharedRows.filter((a) => {
-      if (
-        reservedIds.has(a.id) ||
-        (a.accountUuid !== undefined && reservedUuids.has(a.accountUuid))
-      ) {
+      if (reservedIds.has(a.id) || rulesFile.reserved.some((r) => mayBeSameLogin(r, a))) {
         needsSharedRewrite = true;
         droppedIds.add(a.id);
         return false;
@@ -1410,6 +1448,8 @@ export class Vault {
       generation: rulesFile.generation,
       rulesExtras,
       needsSharedRewrite,
+      rulesTagOnDisk:
+        rawRules === undefined ? undefined : (rawRules as { schemaVersion?: number }).schemaVersion,
     };
   }
 
@@ -1431,7 +1471,12 @@ export class Vault {
       activeId: st.activeId,
       accounts: st.shared,
     };
+    // The fence stands before a pair reaches accounts.json, and falls only after it has left.
+    const fenced = st.rulesTagOnDisk === RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS;
+    const fence = holdsAccountInTwoOrganizations(allRowsOf(st));
+    if (fence && !fenced) await this.saveRules(st);
     await atomicWriteFile(this.registryPath(), JSON.stringify(out, null, 2));
+    if (fenced && !fence) await this.saveRules(st);
   }
 
   /** Persist the reserved side and the rules, as schema 2 — or 3 while an alias scope exists (see
@@ -1442,7 +1487,7 @@ export class Vault {
    *  last, so an unknown field can never shadow one of them. */
   private async saveRules(st: RegistryState): Promise<void> {
     const file: RulesFile = {
-      schemaVersion: rulesSchemaVersionFor(st.rules),
+      schemaVersion: rulesSchemaVersionFor(st.rules, allRowsOf(st)),
       generation: st.generation + 1,
       reserved: st.reserved,
       rules: st.rules,
@@ -1476,6 +1521,7 @@ export class Vault {
     }
     await atomicWriteFile(this.rulesPath(), text);
     st.generation = file.generation;
+    st.rulesTagOnDisk = file.schemaVersion;
   }
 
   /**
@@ -1489,8 +1535,12 @@ export class Vault {
    */
   async heal(): Promise<boolean> {
     const st = await this.loadState();
-    if (!st.needsSharedRewrite) return false;
-    await this.saveShared(st);
+    const restamp =
+      holdsAccountInTwoOrganizations(allRowsOf(st)) &&
+      st.rulesTagOnDisk !== RULES_SCHEMA_VERSION_TWO_ORGANIZATIONS;
+    if (!st.needsSharedRewrite && !restamp) return false;
+    if (restamp) await this.saveRules(st);
+    if (st.needsSharedRewrite) await this.saveShared(st);
     return true;
   }
 
@@ -2292,14 +2342,20 @@ export class Vault {
     // to poll one quota twice). The identity block names the login; when it names a row that
     // is already here, that row is the one to refresh, never a second copy. A block that names
     // no login (or not as text) leaves the stated one to decide.
-    const blockUuid = bundle.oauthAccount?.accountUuid;
-    const uuid = typeof blockUuid === 'string' ? blockUuid : opts.identity?.accountUuid;
-    const stored = uuid !== undefined ? allRows.find((a) => a.accountUuid === uuid) : undefined;
+    const block = bundle.oauthAccount;
+    const login = {
+      accountUuid: nonEmptyText(block?.accountUuid) ?? nonEmptyText(opts.identity?.accountUuid),
+      organizationUuid:
+        nonEmptyText(block?.organizationUuid) ?? nonEmptyText(opts.identity?.organizationUuid),
+    };
+    const stored = storedLoginOf(allRows, login);
+    if (!stored) await this.refuseFormingPair(allRows, [...allRows, login]);
     if (stored) {
+      const { row, clause } = stored;
       throw new VaultError(
-        `this login is account ${stored.id} ("${stored.label}"), which is already stored; run ` +
-          `\`cctl accounts relogin ${shellQuoteArg(stored.label, this.platform)}\` to refresh it ` +
-          'instead of adding a duplicate',
+        `this login is account ${row.id} ("${row.label}"), which is already stored${clause}; run ` +
+          `\`cctl accounts relogin ${shellQuoteArg(row.label, this.platform)}\` to refresh it ` +
+          `instead of adding a duplicate${clause === '' ? `; ${OTHER_ORGANIZATION_REMEDY}` : ''}`,
         { code: 'login_stored' },
       );
     }
@@ -2329,6 +2385,7 @@ export class Vault {
     await this.writeBundle(account.id, bundle);
     st.shared.push(account);
     await this.saveShared(st);
+    await this.notifyPairChange(allRows, allRowsOf(st), false);
     return account;
   }
 
@@ -2358,11 +2415,12 @@ export class Vault {
     const allRows = allRowsOf(st);
     assertLabelFree(allRows, next, undefined);
     const id = this.newAccountId(allRows, opts.id);
-    const uuid = identity.accountUuid;
-    const stored = uuid !== undefined ? allRows.find((a) => a.accountUuid === uuid) : undefined;
+    const stored = storedLoginOf(allRows, identity);
+    if (!stored) await this.refuseFormingPair(allRows, [...allRows, identity]);
     if (stored) {
       throw new VaultError(
-        `this login is account ${stored.id} ("${stored.label}"), which is already stored`,
+        `this login is account ${stored.row.id} ("${stored.row.label}"), which is already stored` +
+          (stored.clause === '' ? `; ${OTHER_ORGANIZATION_REMEDY}` : stored.clause),
       );
     }
     const now = this.clock();
@@ -2386,6 +2444,7 @@ export class Vault {
     };
     st.shared.push(account);
     await this.saveShared(st);
+    await this.notifyPairChange(allRows, allRowsOf(st), false);
     return account;
   }
 
@@ -2747,11 +2806,35 @@ export class Vault {
     const st = await this.loadState();
     const found = findRowIn(st, id);
     if (!found) return false;
+    const before = allRowsOf(st).map((r) => ({
+      accountUuid: r.accountUuid,
+      organizationUuid: r.organizationUuid,
+    }));
+    const hadOrganization = found.row.organizationUuid !== undefined;
     if (!applyBundleMetadata(found.row, bundle, this.log)) return false;
     found.row.updatedAtMs = this.clock();
     if (found.reserved) await this.saveRules(st);
     else await this.saveShared(st);
+    await this.notifyPairChange(
+      before,
+      allRowsOf(st),
+      !hadOrganization && found.row.organizationUuid !== undefined,
+    );
     return true;
+  }
+
+  // A fresh sign-in spends nothing stored, so a re-login may be refused where a bundle write may not.
+  async refuseReloginFormingPair(id: string, bundle: CredentialBundle): Promise<void> {
+    if (this.pairBlocker === undefined || bundle.oauthAccount === undefined) return;
+    const rows = allRowsOf(await this.loadState());
+    const row = rows.find((r) => r.id === id);
+    if (row === undefined) return;
+    const next = { ...row };
+    applyBundleMetadata(next, bundle, noopLogger);
+    await this.refuseFormingPair(
+      rows,
+      rows.map((r) => (r.id === id ? next : r)),
+    );
   }
 
   /**

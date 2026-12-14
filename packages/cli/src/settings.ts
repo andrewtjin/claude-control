@@ -51,6 +51,7 @@ import {
   FOLDER_RULES_SUPPORTED,
   SESSION_ALIAS_RULES_REPORT_ROW,
   SESSION_LEASES_REPORT_ROW,
+  TWO_ORGANIZATIONS_REPORT_ROW,
 } from './folderRulesSupport.js';
 
 export type { SettingRow } from '@claude-control/shared-protocol';
@@ -780,6 +781,13 @@ export function resolveDaemonConfig(
       value: FOLDER_RULES_SUPPORTED,
       source: 'default',
       detail: 'cctl claude --account: one account per terminal',
+    },
+    {
+      // The CLI stores one account in a second organization only while the live daemon reports this.
+      name: TWO_ORGANIZATIONS_REPORT_ROW,
+      value: FOLDER_RULES_SUPPORTED,
+      source: 'default',
+      detail: 'cctl accounts add: one account in two organizations',
     },
     {
       name: 'auto-switch',

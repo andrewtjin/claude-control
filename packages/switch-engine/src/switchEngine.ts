@@ -47,6 +47,17 @@ import { IntentStore } from './intent.js';
 import { LOCK_STALE_MS, acquireLock, yieldLock, type Lock, type LockOptions } from './lock.js';
 import { noopLogger, type Logger } from './logger.js';
 import {
+  compareLogins,
+  contradictsLogin,
+  findLogin,
+  holdsAccountInTwoOrganizations,
+  isOtherLogin,
+  loginsMatching,
+  mayBeSameLogin,
+  nonEmptyText,
+  type LoginRef,
+} from './login.js';
+import {
   DEFAULT_REFRESH_SKEW_MS,
   exchangeAuthorizationCode as defaultExchange,
   refreshCredentials as defaultRefresh,
@@ -179,6 +190,7 @@ import {
   MAX_RESERVED_ACCOUNTS,
   MAX_RULES,
   needsMetadataBackfill,
+  OTHER_ORGANIZATION_REMEDY,
   Vault,
   type DedupeReport,
   type RegistryPicture,
@@ -267,6 +279,8 @@ export interface ReauthResult extends ReloginResult {
 
 export interface SwitchEngineOptions {
   paths: Paths;
+  // Asked before an add would first store one account in two organizations; a reason refuses it.
+  pairBlocker?: () => Promise<string | undefined>;
   /** Defaults to this platform's real protector (win32 DPAPI / darwin Keychain).
    *  Tests pass an insecure passthrough. */
   protector?: Protector;
@@ -1093,7 +1107,60 @@ type IdentityAnchor = (typeof IDENTITY_ANCHORS)[number];
 /** An anchor read out of an identity block. The block is unvalidated upstream JSON (see
  *  vault.ts's `asString`), so a value that is not a string is not an anchor at all. */
 function anchorValue(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
+  return nonEmptyText(value);
+}
+
+// What a row records of its login; its bundle's block fills only what the row does not.
+function rowLogin(
+  row: StoredAccount | undefined,
+  block: OauthAccount | undefined,
+): { accountUuid?: string | undefined; organizationUuid?: string | undefined } {
+  return {
+    accountUuid: row?.accountUuid ?? nonEmptyText(block?.accountUuid),
+    organizationUuid: row?.organizationUuid ?? nonEmptyText(block?.organizationUuid),
+  };
+}
+
+// Another stored row of the same account, while which login is which needs both ids to tell.
+function otherLoginOfAccount(
+  rows: readonly StoredAccount[],
+  rowId: string,
+  login: LoginRef,
+): StoredAccount | undefined {
+  return loginsMatching(rows, { accountUuid: login.accountUuid }).find((r) => r.id !== rowId);
+}
+
+// A bundle's block judges its login as it always did, unless another stored row may be its account.
+function judgedLogin(
+  rows: readonly StoredAccount[],
+  rowId: string,
+  block: OauthAccount | undefined,
+): { login: LoginRef | undefined; sibling: boolean } {
+  const recorded = rowLogin(
+    rows.find((r) => r.id === rowId),
+    block,
+  );
+  const sibling = otherLoginOfAccount(rows, rowId, recorded) !== undefined;
+  return { login: sibling ? recorded : block, sibling };
+}
+
+// Why a login of `existing`'s own account is still not `existing`'s, as a refusal clause.
+function organizationRefusal(
+  existing: StoredAccount,
+  reported: OauthAccount | undefined,
+  rows: readonly StoredAccount[],
+): string | undefined {
+  const step = `choose the organization "${existing.label}" was added in on the sign-in page's "Select organization" step`;
+  const match = compareLogins(existing, reported);
+  if (match === 'different' && !isOtherLogin(existing, { accountUuid: reported?.accountUuid })) {
+    const organization =
+      anchorValue(reported?.organizationName) ?? anchorValue(reported?.organizationUuid);
+    return `is the account of "${existing.label}" signed in to another organization (${String(organization)}); ${step}`;
+  }
+  if (match === 'same' || match === 'different') return undefined;
+  const sibling = otherLoginOfAccount(rows, existing.id, existing);
+  if (sibling === undefined) return undefined;
+  return `did not say which organization it signed in to, so it may be "${sibling.label}" instead, another login of the same account; sign in again and ${step}`;
 }
 
 /**
@@ -1103,9 +1170,6 @@ function anchorValue(value: unknown): string | undefined {
  * The rule is "this login has to be provably, or at least consistently, the same account", and
  * it is deliberately not just a uuid comparison:
  *
- *   - Both sides name a uuid: the uuid alone decides. Past that proof a changed address or
- *     organization is a legitimately changed FACT (a rename, a moved org) that the re-login is
- *     meant to apply, so refusing on it would freeze the account's own metadata.
  *   - Only a partial identity was reported (no uuid — an exchange answers with whatever the
  *     provider felt like returning): it may not contradict any anchor the row already holds.
  *     Without this, another person's grant that happens to report no uuid passes unexamined.
@@ -1113,24 +1177,22 @@ function anchorValue(value: unknown): string | undefined {
  *     every anchor the row does have. A silent login would otherwise be adopted by any account
  *     whose identity was never captured. A row with no identity at all has nothing to
  *     contradict and nothing to lose, so it accepts and gains one.
- *
- * A login that named NOBODY is not checked: the bundle built from it carries no identity block
- * (see {@link mergeOverStoredBundle}), so it cannot mis-attribute anything, and the next capture
- * re-establishes the block.
  */
 function reloginIdentityRefusal(
   existing: StoredAccount,
   reported: OauthAccount | undefined,
+  rows: readonly StoredAccount[],
 ): string | undefined {
+  const organization = organizationRefusal(existing, reported, rows);
+  if (organization !== undefined) return organization;
   if (reported === undefined) return undefined;
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(reported[key]);
 
-  const storedUuid = existing.accountUuid;
   const claimedUuid = claimed('accountUuid');
-  if (storedUuid !== undefined && claimedUuid !== undefined) {
-    if (storedUuid === claimedUuid) return undefined;
-    return `is a different account (${claimed('emailAddress') ?? claimedUuid}) than "${existing.label}"`;
+  if (contradictsLogin(existing, reported)) {
+    return `is a different account (${claimed('emailAddress') ?? claimedUuid ?? 'an empty account id'}) than "${existing.label}"`;
   }
+  if (existing.accountUuid !== undefined && claimedUuid !== undefined) return undefined;
 
   // Unproven from here: one side or the other has no uuid, so the remaining anchors carry the
   // whole check.
@@ -1147,7 +1209,7 @@ function reloginIdentityRefusal(
   }
   // A row WITH a uuid has been checked as far as a partial identity allows: it contradicts
   // nothing this account knows about itself, so it is written.
-  if (storedUuid !== undefined) return undefined;
+  if (existing.accountUuid !== undefined) return undefined;
 
   const unanswered = IDENTITY_ANCHORS.filter(
     (key) => existing[key] !== undefined && claimed(key) === undefined,
@@ -1170,17 +1232,26 @@ function reloginIdentityRefusal(
  * import planner calls this as well, so its dry run skips exactly what this refuses.
  */
 export function importIdentityRefusal(
-  existing: Pick<StoredAccount, IdentityAnchor>,
+  existing: Pick<StoredAccount, IdentityAnchor | 'id'>,
   brought: OauthAccount | undefined,
+  rows: readonly Pick<StoredAccount, IdentityAnchor | 'id' | 'label'>[],
 ): string | undefined {
   if (brought === undefined) return "the file's tokens do not say which login they belong to";
   const claimed = (key: IdentityAnchor): string | undefined => anchorValue(brought[key]);
   if (existing.accountUuid !== undefined) {
+    const match = compareLogins(existing, brought);
+    if (match === 'unknown') return "the file's tokens do not name the login they belong to";
+    if (match === 'same') return undefined;
+    if (match === 'likely') {
+      const sibling = loginsMatching(rows, brought).find((r) => r.id !== existing.id);
+      return sibling === undefined
+        ? undefined
+        : `the file's tokens may be those of "${sibling.label}", another login of this account, since an organization is unrecorded`;
+    }
     const uuid = claimed('accountUuid');
-    if (uuid === undefined) return "the file's tokens do not name the login they belong to";
-    return uuid === existing.accountUuid
-      ? undefined
-      : `the file's tokens belong to another login (${uuid})`;
+    return isOtherLogin(existing, { accountUuid: uuid })
+      ? `the file's tokens belong to another login (${String(uuid)})`
+      : `the file's tokens belong to this account's login in another organization (${String(claimed('organizationUuid'))})`;
   }
   const anchors = IDENTITY_ANCHORS.filter((key) => existing[key] !== undefined);
   if (anchors.length === 0) {
@@ -1293,6 +1364,8 @@ export class SwitchEngine {
       this.clock,
       this.log,
       this.platform,
+      options.pairBlocker,
+      () => this.nameOrganizationsLive(),
     );
     this.credStore = new CredentialStore(
       this.paths,
@@ -1480,6 +1553,16 @@ export class SwitchEngine {
     });
   }
 
+  // Read-only: no lock, no refresh, no network. Undefined when the bundle is unreadable or unnamed.
+  async storedOrganizationName(accountId: string): Promise<string | undefined> {
+    try {
+      const name = (await this.vault.readBundle(accountId)).oauthAccount?.organizationName;
+      return typeof name === 'string' && name !== '' ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Store an account that comes without credentials: a registry row carrying the identity it is
    * known by, quarantined until a re-login (`cctl accounts relogin`) writes its bundle. The re-login
@@ -1527,7 +1610,11 @@ export class SwitchEngine {
       const untrusted = await this.settleForAccountsLocked([accountId]);
       const existing = await this.vault.getAccount(accountId);
       if (!existing) throw new UnknownAccountError(accountId);
-      const refusal = importIdentityRefusal(existing, bundle.oauthAccount);
+      const refusal = importIdentityRefusal(
+        existing,
+        bundle.oauthAccount,
+        await this.vault.listAllAccounts(),
+      );
       if (refusal !== undefined) {
         throw new RefreshError(
           `the tokens were not replaced: ${refusal}`,
@@ -1559,10 +1646,9 @@ export class SwitchEngine {
           if (existing.accountUuid === undefined) {
             const identity = importedIdentity(existing, stored.oauthAccount, bundle.oauthAccount);
             if (identity.accountUuid !== undefined) {
-              await this.vault.writeBundle(existing.id, {
-                claudeAiOauth: stored.claudeAiOauth,
-                oauthAccount: identity,
-              });
+              const kept = { claudeAiOauth: stored.claudeAiOauth, oauthAccount: identity };
+              await this.vault.refuseReloginFormingPair(existing.id, kept);
+              await this.vault.writeBundle(existing.id, kept);
               await this.refreshSnapshotForAccountsLocked();
             }
           }
@@ -2159,13 +2245,10 @@ export class SwitchEngine {
     const byIdentity = await this.activeIdIn(slotId, picture);
     if (byIdentity !== null) owners.add(byIdentity);
     else {
-      const uuid = anchorValue(
-        (await credStore.readOauthAccount().catch(() => undefined))?.accountUuid,
-      );
-      const named = [...picture.shared, ...picture.reserved].find(
-        (a) => uuid !== undefined && a.accountUuid === uuid,
-      );
-      if (named !== undefined) owners.add(named.id);
+      const block = await credStore.readOauthAccount().catch(() => undefined);
+      for (const named of loginsMatching([...picture.shared, ...picture.reserved], block)) {
+        owners.add(named.id);
+      }
     }
     const tokens = stored ?? (await this.vault.readStoredTokens());
     for (const id of tokens.holdersOf(live)) owners.add(id);
@@ -2353,6 +2436,9 @@ export class SwitchEngine {
       accessToken: creds.accessToken,
       expiresAt: creds.expiresAt,
       ...(oauth?.accountUuid !== undefined ? { accountUuid: oauth.accountUuid } : {}),
+      ...(oauth?.organizationUuid !== undefined
+        ? { organizationUuid: oauth.organizationUuid }
+        : {}),
     };
   }
 
@@ -3102,7 +3188,7 @@ export class SwitchEngine {
     opts: {
       keepOut: ReadonlySet<string>;
       pending: readonly PendingImportAccount[];
-      logins: ReadonlyArray<{ id: string; accountUuid: string }>;
+      logins: ReadonlyArray<{ id: string; accountUuid: string; organizationUuid?: string }>;
       settle: boolean;
       revived?: readonly string[];
       avoid?: ReadonlyMap<string, string>;
@@ -3130,6 +3216,7 @@ export class SwitchEngine {
       id: p.id,
       label: p.label,
       ...(p.accountUuid !== undefined ? { accountUuid: p.accountUuid } : {}),
+      ...(p.organizationUuid !== undefined ? { organizationUuid: p.organizationUuid } : {}),
       quarantined: !p.withTokens,
       ...(p.autoSwitchExcluded === true ? { autoSwitchExcluded: true } : {}),
       createdAtMs: 0,
@@ -3790,7 +3877,7 @@ export class SwitchEngine {
    */
   private async importStates(
     picture: RegistryPicture,
-    named: ReadonlyArray<{ id: string; accountUuid?: string }>,
+    named: ReadonlyArray<{ id: string; accountUuid?: string; organizationUuid?: string }>,
   ): Promise<SlotStates> {
     const owners = await this.slotOccupancy(picture);
     const active = new Map<SlotId, string | null>();
@@ -3801,16 +3888,11 @@ export class SwitchEngine {
       if (occupant.hasLogin) {
         withLogin.add(slotId);
         if (id === null && named.length > 0) {
-          const login = anchorValue(
-            (
-              await this.slotRuntime(slotId)
-                .credStore.readOauthAccount()
-                .catch(() => undefined)
-            )?.accountUuid,
-          );
-          const matches = login === undefined ? [] : named.filter((a) => a.accountUuid === login);
-          for (const account of matches) owners.get(slotId)?.add(account.id);
-          id = matches[0]?.id ?? null;
+          const login = await this.slotRuntime(slotId)
+            .credStore.readOauthAccount()
+            .catch(() => undefined);
+          for (const account of loginsMatching(named, login)) owners.get(slotId)?.add(account.id);
+          id = findLogin(named, login)?.id ?? null;
         }
       }
       active.set(slotId, id);
@@ -5367,17 +5449,22 @@ export class SwitchEngine {
     if (!live) return { id: null, hasCreds: false };
     const refreshPrint = tokenPrints(live).refresh;
     const oauth = await credStore.readOauthAccount().catch(() => undefined);
-    const uuid = anchorValue(oauth?.accountUuid);
-    const named = uuid !== undefined ? allRows.find((r) => r.accountUuid === uuid) : undefined;
+    const liveLogin = {
+      accountUuid: typeof oauth?.accountUuid === 'string' ? oauth.accountUuid : undefined,
+    };
+    const named = findLogin(allRows, oauth);
     const holders = stored.holdersOf(live);
-    const uuidOf = (id: string): string | undefined =>
-      allRows.find((r) => r.id === id)?.accountUuid;
+    const notTheBlocks = (id: string): boolean =>
+      contradictsLogin(
+        allRows.find((r) => r.id === id),
+        oauth,
+      );
     if (named !== undefined && holders.includes(named.id)) {
       return { id: named.id, hasCreds: true, refreshPrint };
     }
     if (holders.length > 1) {
       const contradicted =
-        uuid !== undefined && (named !== undefined || holders.some((h) => uuidOf(h) !== undefined));
+        liveLogin.accountUuid !== undefined && (named !== undefined || holders.some(notTheBlocks));
       return {
         id: null,
         hasCreds: true,
@@ -5387,7 +5474,10 @@ export class SwitchEngine {
               ambiguous: {
                 holders,
                 identityId: named?.id ?? null,
-                ...(uuid !== undefined ? { identityUuid: uuid } : {}),
+                ...(liveLogin.accountUuid !== undefined
+                  ? // eslint-disable-next-line local/login-id-reads -- reported to the operator
+                    { identityUuid: liveLogin.accountUuid }
+                  : {}),
               },
             }
           : {}),
@@ -5396,17 +5486,21 @@ export class SwitchEngine {
     if (holders.length === 1) {
       const owner = holders[0]!;
       const contradicted =
-        uuid !== undefined && (named !== undefined || uuidOf(owner) !== undefined);
+        liveLogin.accountUuid !== undefined && (named !== undefined || notTheBlocks(owner));
       if (!contradicted) return { id: owner, hasCreds: true, refreshPrint };
       return {
         id: owner,
         hasCreds: true,
         refreshPrint,
-        mismatch: { identityId: named?.id ?? null, identityUuid: uuid },
+        // eslint-disable-next-line local/login-id-reads -- reported to the operator
+        mismatch: { identityId: named?.id ?? null, identityUuid: liveLogin.accountUuid! },
       };
     }
     if (named !== undefined) return { id: named.id, hasCreds: true, refreshPrint };
-    if (uuid !== undefined) return { id: null, hasCreds: true, refreshPrint, foreignUuid: uuid };
+    if (liveLogin.accountUuid !== undefined && loginsMatching(allRows, oauth).length === 0) {
+      // eslint-disable-next-line local/login-id-reads -- reported to the operator
+      return { id: null, hasCreds: true, refreshPrint, foreignUuid: liveLogin.accountUuid };
+    }
     // Credentials with no identity block name nobody we can attribute — not a violation we can act on.
     return { id: null, hasCreds: true, refreshPrint };
   }
@@ -7136,15 +7230,13 @@ export class SwitchEngine {
     // this is a read path callers hit on every listing and poll cycle. For a rule slot the block
     // read is the profile's own `.claude.json`, so each slot reconciles against ITS OWN identity.
     const live = await rt.credStore.readOauthAccount().catch(() => undefined);
-    const liveUuid = live?.accountUuid;
-    if (liveUuid === undefined) return registryId;
+    if (live?.accountUuid === undefined) return registryId;
     // Only this slot's candidates are recognized in it: a rule slot recognizes any stored account, global
     // against the shared pool. A uuid that matches no candidate is a login this slot never owned.
-    const matches = candidates.filter((a) => a.accountUuid === liveUuid);
-    if (matches.some((m) => m.id === registryId)) return registryId;
+    if (loginsMatching(candidates, live).some((m) => m.id === registryId)) return registryId;
     if (registryId !== null && (await this.liveTokenBelongsTo(registryId, rt.credStore)))
       return registryId;
-    return matches[0]?.id ?? null;
+    return findLogin(candidates, live)?.id ?? null;
   }
 
   /**
@@ -7211,7 +7303,8 @@ export class SwitchEngine {
         const row = await this.vault.getAccount(holder);
         throw new VaultError(
           `this login is account ${holder} ("${row?.label ?? holder}"), which is already stored; ` +
-            `switch to it with \`cctl switch ${row?.label ?? holder}\` instead of adding it again`,
+            `switch to it with \`cctl switch ${row?.label ?? holder}\` instead of adding it again; ` +
+            OTHER_ORGANIZATION_REMEDY,
           { code: 'login_stored' },
         );
       }
@@ -7388,14 +7481,15 @@ export class SwitchEngine {
         const oauthAccount = await this.configDirStore(configDir).readOauthAccount();
 
         // Attribution guard — see reloginFromConfigDir for why a mismatch is fatal, not a warning.
-        if (
-          existing.accountUuid !== undefined &&
-          oauthAccount?.accountUuid !== undefined &&
-          existing.accountUuid !== oauthAccount.accountUuid
-        ) {
+        const refusal =
+          organizationRefusal(existing, oauthAccount, await this.vault.listAllAccounts()) ??
+          (contradictsLogin(existing, oauthAccount)
+            ? // eslint-disable-next-line local/login-id-reads -- named in the refusal
+              `is a different account (${oauthAccount?.emailAddress ?? String(oauthAccount?.accountUuid)}) than "${existing.label}"`
+            : undefined);
+        if (refusal !== undefined) {
           throw new RefreshError(
-            `the captured login is a different account (${oauthAccount.emailAddress ?? oauthAccount.accountUuid}) ` +
-              `than "${existing.label}" - re-login must use the SAME account to keep its usage history intact`,
+            `the captured login ${refusal} - re-login must use the SAME account to keep its usage history intact`,
             'relogin_identity_mismatch',
           );
         }
@@ -7403,6 +7497,7 @@ export class SwitchEngine {
         const bundle: CredentialBundle = oauthAccount
           ? { claudeAiOauth: creds, oauthAccount }
           : { claudeAiOauth: creds };
+        await this.vault.refuseReloginFormingPair(accountId, bundle);
         await this.vault.writeBundle(accountId, bundle);
         await this.vault.clearQuarantine(accountId);
         if (!prior) await this.adoptAsGlobalLiveLocked(accountId);
@@ -7570,7 +7665,11 @@ export class SwitchEngine {
     // tokens under this id would corrupt the very history this verb exists to protect. It runs
     // before ANY write, so a refused login leaves the vault bundle, the quarantine flag and the
     // live files exactly as they were.
-    const refusal = reloginIdentityRefusal(existing, reportedIdentity);
+    const refusal = reloginIdentityRefusal(
+      existing,
+      reportedIdentity,
+      await this.vault.listAllAccounts(),
+    );
     if (refusal !== undefined) {
       throw new RefreshError(
         `the captured login ${refusal} - re-login must use the SAME account to keep its ` +
@@ -7582,6 +7681,7 @@ export class SwitchEngine {
     const bundle: CredentialBundle = oauthAccount
       ? { claudeAiOauth: creds, oauthAccount }
       : { claudeAiOauth: creds };
+    await this.vault.refuseReloginFormingPair(existing.id, bundle);
     // Overwrite the encrypted bundle IN PLACE (same id) so every attribution row keyed to this
     // id stays valid, then lift quarantine: a successful capture means the account can
     // authenticate again. `clearQuarantine` is a no-op flag-wise if it was never quarantined
@@ -7619,7 +7719,9 @@ export class SwitchEngine {
       try {
         await this.setAsideTornCredentials(rt);
         await credStore.writeLiveCredentials(bundle.claudeAiOauth);
-        if (!keepLiveIdentity) await this.writeLiveIdentity(bundle.oauthAccount, credStore);
+        if (!keepLiveIdentity) {
+          await this.writeLiveIdentity(bundle.oauthAccount, credStore, existing.id);
+        }
         const check = await credStore.readLiveCredentials();
         healedLiveLogin = check?.accessToken === bundle.claudeAiOauth.accessToken;
       } catch (err) {
@@ -7754,7 +7856,8 @@ export class SwitchEngine {
         // True only when both sides had a uuid and the guard actually compared them — a
         // provider response with no identity block must read as "unverified", never "passed".
         identityVerified:
-          existing.accountUuid !== undefined && oauthAccount?.accountUuid !== undefined,
+          existing.accountUuid !== undefined &&
+          nonEmptyText(oauthAccount?.accountUuid) !== undefined,
       };
     });
   }
@@ -8040,7 +8143,7 @@ export class SwitchEngine {
       await rt.credStore.writeLiveCredentials(bundle.claudeAiOauth);
       this.fault('activate:after-credentials-write');
       writing = this.liveFileOf(rt, 'identity');
-      await this.writeLiveIdentity(bundle.oauthAccount, rt.credStore);
+      await this.writeLiveIdentity(bundle.oauthAccount, rt.credStore, targetId);
       writing = join(rt.stateDir, '.switch-intent.json');
       await rt.intent.write(intentAt('written'));
       recorded = 'written';
@@ -8505,7 +8608,11 @@ export class SwitchEngine {
     const prior = knownPrior ?? (await this.readPriorLive(rt, pending));
     const live = await rt.credStore.readLiveCredentials();
     const liveIdentity = await rt.credStore.readOauthAccount();
-    const targetUuid = target?.oauthAccount?.accountUuid;
+    const rows = await this.vault.listAllAccounts();
+    const targetLogin = judgedLogin(rows, pending.targetId, target?.oauthAccount);
+    const identityIsTargets = targetLogin.sibling
+      ? compareLogins(targetLogin.login, liveIdentity) === 'same'
+      : mayBeSameLogin(targetLogin.login, liveIdentity);
     const mayForward = mode === 'recover' && candidacy.ok;
     if (!candidacy.ok) {
       this.log.warn(
@@ -8520,7 +8627,11 @@ export class SwitchEngine {
         // Finishing needs the identity write; undoing, with the previous identity still in place,
         // needs only the credentials. Both leave the live files naming one account. Only this write
         // falls back: past it, a failed commit is the registry's, which undoing cannot fix.
-        const identityLanded = await this.writeLiveIdentity(target.oauthAccount, rt.credStore).then(
+        const identityLanded = await this.writeLiveIdentity(
+          target.oauthAccount,
+          rt.credStore,
+          pending.targetId,
+        ).then(
           () => true,
           (err: unknown) => {
             this.log.info(
@@ -8541,7 +8652,7 @@ export class SwitchEngine {
       if (prior.identity !== null) {
         changed = !isDeepStrictEqual(liveIdentity, prior.identity);
         if (changed) await this.writeLiveIdentity(prior.identity, rt.credStore);
-      } else if (targetUuid !== undefined && liveIdentity?.accountUuid === targetUuid) {
+      } else if (identityIsTargets) {
         // Unrecorded prior identity, no credentials then or now: the target's block is removed.
         await rt.credStore.clearOauthAccount();
         changed = true;
@@ -8559,12 +8670,7 @@ export class SwitchEngine {
 
     // 3. In recovery, the identity names the target: the live token is the target's, rotated since.
     //    (In an undo that identity is the failed switch's own write, and proves nothing.)
-    if (
-      mode === 'recover' &&
-      target !== undefined &&
-      targetUuid !== undefined &&
-      liveIdentity?.accountUuid === targetUuid
-    ) {
+    if (mode === 'recover' && target !== undefined && identityIsTargets) {
       if (mayForward) return this.rollForward(rt, pending, candidacy.rule);
       await this.adoptRotationIfNeeded(pending.targetId, live, liveIdentity);
       return this.rollBack(rt, pending, prior, mode);
@@ -8736,10 +8842,20 @@ export class SwitchEngine {
     // provable owner mismatch must skip — persisting another account's tokens under this id
     // would corrupt both the bundle and every usage-attribution row keyed to it. Unprovable
     // (either side missing a uuid) falls through to the token comparison, as before.
-    const prevUuid = prevBundle.oauthAccount?.accountUuid;
-    const liveUuid = liveOauthAccount?.accountUuid;
-    if (prevUuid !== undefined && liveUuid !== undefined && prevUuid !== liveUuid) {
+    const rows = await this.vault.listAllAccounts();
+    const { login: prevLogin, sibling } = judgedLogin(rows, prevActiveId, prevBundle.oauthAccount);
+    const proven = sibling
+      ? compareLogins(prevLogin, liveOauthAccount) === 'same'
+      : mayBeSameLogin(prevLogin, liveOauthAccount);
+    if (contradictsLogin(prevLogin, liveOauthAccount)) {
       return { kind: 'refused', reason: 'the live login is another account', silent: true };
+    }
+    if (sibling && !proven) {
+      return {
+        kind: 'refused',
+        reason: 'the live login may be another login of the account',
+        silent: true,
+      };
     }
     if (liveNow.refreshToken === prevBundle.claudeAiOauth.refreshToken) return { kind: 'none' };
 
@@ -8754,7 +8870,12 @@ export class SwitchEngine {
     if (liveNow.expiresAt <= prevBundle.claudeAiOauth.expiresAt) return { kind: 'stale' };
 
     // Ownership guards, run only now that a write is otherwise decided (they are the expensive part).
-    const refusal = await this.adoptionRefusal(prevActiveId, prevUuid, liveNow, liveOauthAccount);
+    const refusal = await this.adoptionRefusal(
+      prevActiveId,
+      prevLogin?.accountUuid !== undefined,
+      liveNow,
+      liveOauthAccount,
+    );
     if (refusal !== undefined) return { kind: 'refused', reason: refusal, silent: false };
 
     // Identity precedence: the live block goes into this account's bundle only when it PROVABLY
@@ -8764,8 +8885,7 @@ export class SwitchEngine {
     // downstream attribution check keys on. Adoption exists to save a rotated TOKEN, so it has no
     // business re-identifying the account it saves it into; when neither side has a block the
     // write carries none rather than inventing one.
-    const provenLive =
-      liveUuid !== undefined && liveUuid === prevUuid ? liveOauthAccount : undefined;
+    const provenLive = proven ? liveOauthAccount : undefined;
     return { kind: 'adopt', oauthAccount: provenLive ?? prevBundle.oauthAccount };
   }
 
@@ -8822,9 +8942,9 @@ export class SwitchEngine {
     // A bundle that exists but cannot be read just now is not "none": never written over.
     if (await this.vault.hasBundle(accountId)) return undefined;
     const row = await this.vault.getAccount(accountId);
-    const liveUuid = anchorValue(liveOauthAccount?.accountUuid);
-    if (row?.accountUuid === undefined || liveOauthAccount === undefined) return undefined;
-    if (liveUuid !== row.accountUuid) return undefined;
+    if (row === undefined || liveOauthAccount === undefined) return undefined;
+    const named = findLogin(await this.vault.listAllAccounts(), liveOauthAccount);
+    if (named?.id !== accountId) return undefined;
     const others = (await this.vault.readStoredTokens())
       .holdersOf(liveNow)
       .filter((id) => id !== accountId);
@@ -8880,11 +9000,11 @@ export class SwitchEngine {
    */
   private async adoptionRefusal(
     prevActiveId: string,
-    prevUuid: string | undefined,
+    prevNamesLogin: boolean,
     liveNow: ClaudeOauth,
     liveOauthAccount: OauthAccount | undefined,
   ): Promise<string | undefined> {
-    if (prevUuid !== undefined && liveOauthAccount === undefined) {
+    if (prevNamesLogin && liveOauthAccount === undefined) {
       return "the live login names no account, so its token cannot be shown to be this account's";
     }
     const others = (await this.vault.readStoredTokens())
@@ -8981,9 +9101,45 @@ export class SwitchEngine {
   private async writeLiveIdentity(
     oauthAccount: OauthAccount | undefined,
     credStore: CredentialStore,
+    accountId?: string,
   ): Promise<void> {
-    if (oauthAccount) await credStore.writeOauthAccount(oauthAccount);
-    else await credStore.clearOauthAccount();
+    if (!oauthAccount) {
+      await credStore.clearOauthAccount();
+      return;
+    }
+    // Ids the row records but its block lacks go live too, so a sibling's row is never mistaken for it.
+    const row = accountId === undefined ? undefined : await this.vault.getAccount(accountId);
+    await credStore.writeOauthAccount({
+      ...oauthAccount,
+      ...(nonEmptyText(oauthAccount.accountUuid) === undefined && row?.accountUuid !== undefined
+        ? { accountUuid: row.accountUuid }
+        : {}),
+      ...(nonEmptyText(oauthAccount.organizationUuid) === undefined &&
+      row?.organizationUuid !== undefined
+        ? { organizationUuid: row.organizationUuid }
+        : {}),
+    });
+  }
+  // While a pair is stored, a slot running one of its rows must name that row's organization live.
+  private async nameOrganizationsLive(): Promise<void> {
+    const rows = await this.vault.listAllAccounts();
+    if (!holdsAccountInTwoOrganizations(rows)) return;
+    for (const slot of allSlots(await this.vault.listRules())) {
+      const rt = this.slotRuntime(slot);
+      const block = await rt.credStore.readOauthAccount().catch(() => undefined);
+      if (block === undefined || nonEmptyText(block.organizationUuid) !== undefined) continue;
+      // Only the live token itself proves whose login it is; the registry pointer does not.
+      const live = await rt.credStore.readLiveCredentials().catch(() => undefined);
+      if (live === undefined) continue;
+      const holders = (await this.vault.readStoredTokens()).holdersOf(live);
+      if (holders.length !== 1 || !(await this.liveTokenBelongsTo(holders[0]!, rt.credStore))) {
+        continue;
+      }
+      const row = rows.find((r) => r.id === holders[0]);
+      if (row?.organizationUuid === undefined || contradictsLogin(row, block)) continue;
+      if (otherLoginOfAccount(rows, row.id, row) === undefined) continue;
+      await this.writeLiveIdentity(block, rt.credStore, row.id);
+    }
   }
 
   /** Clear a slot's intent and rollback snapshot together — the switch is finished either way. */

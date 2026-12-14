@@ -36,6 +36,7 @@ import { sanitizeForTerminal } from './ansi.js';
 import { withCaptureDir } from './captureDir.js';
 import { buildEngine, CliFailure, fail } from './context.js';
 import { sweepBeforeLeaseRefusal } from './leaseCli.js';
+import { sharedPoolNote } from './sharedPoolNote.js';
 import {
   describeSlotRefusal,
   describeSwitchedGroup,
@@ -467,6 +468,8 @@ function vaultRefusal(err: unknown): AccountActionError | undefined {
  */
 export type LoginWindow = (captureDir: string) => Promise<Error | undefined>;
 
+const PICK_ORGANIZATION = 'If the sign-in page asks you to select an organization, choose ';
+
 /** The default {@link LoginWindow}: the three steps on stdout, then an interactive `claude` on
  *  this terminal with `CLAUDE_CONFIG_DIR` pointed at the throwaway dir. */
 export const claudeLoginWindow: LoginWindow = (captureDir) => {
@@ -474,7 +477,9 @@ export const claudeLoginWindow: LoginWindow = (captureDir) => {
     'Opening a throwaway Claude window. In it:\n' +
       '  1. /login - pick the NEW account in the browser (it may preselect the current one).\n' +
       '  2. Send one short message so the login completes.\n' +
-      '  3. /exit\n\n',
+      '  3. /exit\n' +
+      `${PICK_ORGANIZATION}the one to add. ` +
+      'Each organization of one account is added as its own cctl account.\n\n',
   );
   const run = spawnSync('claude', [], {
     stdio: 'inherit',
@@ -483,6 +488,20 @@ export const claudeLoginWindow: LoginWindow = (captureDir) => {
   });
   return Promise.resolve(run.error);
 };
+
+// Nothing to say for a row that records no organization; the name is read from its stored bundle.
+export async function organizationHint(
+  engine: Pick<Engine, 'storedOrganizationName'>,
+  account: StoredAccount,
+): Promise<string> {
+  if (account.organizationUuid === undefined) return '';
+  const name = await engine.storedOrganizationName(account.id);
+  const which =
+    name === undefined
+      ? `the organization "${sanitizeForTerminal(account.label)}" was added with`
+      : sanitizeForTerminal(name);
+  return `${PICK_ORGANIZATION}${which}.\n`;
+}
 
 /** Options for {@link addAccount}, matching `cctl accounts add`'s flags. */
 export interface AddOptions {
@@ -504,6 +523,17 @@ export interface AddOutcome {
   account: StoredAccount;
   fresh: boolean;
   message: string;
+  note?: string;
+}
+
+// Advice only: a registry that cannot be listed must not turn a stored account into a failed add.
+async function noteFor(engine: Engine, account: StoredAccount): Promise<{ note?: string }> {
+  try {
+    const note = sharedPoolNote(account, await engine.listAllAccounts());
+    return note === undefined ? {} : { note };
+  } catch {
+    return {};
+  }
 }
 
 /** Store a login under a label: the current live login, or (with `fresh`) a new one captured in
@@ -517,9 +547,10 @@ export async function addAccount(
   if (opts.fresh) {
     return addFreshAccount(label, opts.loginWindow ?? claudeLoginWindow, onAdded, ctx);
   }
+  const engine = engineOf(ctx);
   let account: StoredAccount;
   try {
-    account = await engineOf(ctx).captureCurrentLogin(label);
+    account = await engine.captureCurrentLogin(label);
   } catch (err) {
     // A refused duplicate (label or login already stored) is the vault's own message.
     const refused = vaultRefusal(err);
@@ -545,6 +576,7 @@ export async function addAccount(
     account,
     fresh: false,
     message: `Added ${account.label} (${account.id}) and set it active.`,
+    ...(await noteFor(engine, account)),
   };
   onAdded(outcome);
   return outcome;
@@ -606,6 +638,7 @@ async function addFreshAccount(
       message:
         `Added ${account.label} (${account.id}). Your current login was not touched - ` +
         `\`cctl switch ${account.label}\` to use it.`,
+      ...(await noteFor(engine, account)),
     };
     onAdded(added);
     return undefined;
@@ -618,6 +651,8 @@ async function addFreshAccount(
 // The command side
 // ---------------------------------------------------------------------------
 
+type Printable = { message: string; note?: string };
+
 /**
  * Run an action for a one-shot command: print its message as one stdout line, and turn an
  * expected refusal into the CLI's error line and exit 1. Anything else escapes as itself.
@@ -627,14 +662,15 @@ async function addFreshAccount(
  * the line shows when the result is known; an announced action is not printed again at the end.
  */
 export async function runAccountAction(
-  action: (announce: (outcome: { message: string }) => void) => Promise<{ message: string }>,
+  action: (announce: (outcome: Printable) => void) => Promise<Printable>,
 ): Promise<void> {
   let announced = false;
-  const announce = (outcome: { message: string }): void => {
+  const announce = (outcome: Printable): void => {
     announced = true;
     process.stdout.write(`${outcome.message}\n`);
+    if (outcome.note !== undefined) process.stdout.write(`${outcome.note}\n`);
   };
-  let outcome: { message: string };
+  let outcome: Printable;
   try {
     outcome = await action(announce);
   } catch (err) {

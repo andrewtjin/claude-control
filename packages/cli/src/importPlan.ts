@@ -18,8 +18,12 @@
 
 import {
   aliasScopeUniquenessKey,
+  findLogin,
   folderUniquenessKey,
   importIdentityRefusal,
+  isOtherLogin,
+  loginsMatching,
+  nonEmptyText,
   sanitizeTerminalText,
   shellQuoteArg,
   type AccountView,
@@ -35,7 +39,7 @@ import {
   type SlotSeat,
 } from '@claude-control/switch-engine';
 import { createHash } from 'node:crypto';
-import { loginOf, type ExportPayload, type ExportedAccount } from './exportPayload.js';
+import { loginOf, memberLogin, type ExportPayload, type ExportedAccount } from './exportPayload.js';
 import { slotName } from './folderRender.js';
 import {
   blankAsUnset,
@@ -71,7 +75,9 @@ export type AccountStep =
   | { kind: 'skip'; entry: number; existing: AccountView; reason: string }
   /** The same login is already stored here as `existing`; its credentials are replaced by the
    *  file's when the file's are newer or the stored login is quarantined (`--replace`). */
-  | { kind: 'replace'; entry: number; existing: AccountView };
+  | { kind: 'replace'; entry: number; existing: AccountView }
+  // The login matches several accounts here and the file cannot say which; it is left out.
+  | { kind: 'unplaced'; entry: number; label: string; reason: string };
 
 /** A rule member as the plan resolved it: an account of the file (by index) or one already stored
  *  here (by id), with the label it is shown by. */
@@ -206,13 +212,8 @@ function existingFor(
 ): AccountView | undefined {
   const login = loginOf(entry);
   const byId = entry.id !== undefined ? accounts.find((a) => a.id === entry.id) : undefined;
-  if (
-    byId !== undefined &&
-    (login === undefined || byId.accountUuid === undefined || byId.accountUuid === login)
-  ) {
-    return byId;
-  }
-  if (login !== undefined) return accounts.find((a) => a.accountUuid === login);
+  if (byId !== undefined && !isOtherLogin(byId, login)) return byId;
+  if (login.accountUuid !== undefined) return findLogin(accounts, login);
   const fromBundle = entry.bundle?.oauthAccount?.emailAddress;
   const email = entry.emailAddress ?? (typeof fromBundle === 'string' ? fromBundle : undefined);
   if (email === undefined) return undefined;
@@ -258,9 +259,22 @@ function planAccounts(input: PlanInput): AccountStep[] {
   };
   return input.payload.accounts.map((entry, i): AccountStep => {
     const existing = matches[i];
+    const candidates =
+      existing === undefined && loginOf(entry).accountUuid !== undefined
+        ? loginsMatching(input.accounts, loginOf(entry))
+        : [];
+    if (candidates.length > 1) {
+      const labels = candidates.map((a) => `"${a.label}"`).join(' and ');
+      return {
+        kind: 'unplaced',
+        entry: i,
+        label: entry.label,
+        reason: `the file does not record which organization this login is for, and ${labels} are both this account here`,
+      };
+    }
     if (existing !== undefined) {
       if (input.replace && entry.bundle !== undefined) {
-        const refusal = importIdentityRefusal(existing, entry.bundle.oauthAccount);
+        const refusal = importIdentityRefusal(existing, entry.bundle.oauthAccount, input.accounts);
         if (refusal === undefined) return { kind: 'replace', entry: i, existing };
         return {
           kind: 'skip',
@@ -299,24 +313,30 @@ function planAccounts(input: PlanInput): AccountStep[] {
 
 /** The label each entry will be known by here, for showing rule members. */
 function labelsByEntry(steps: readonly AccountStep[]): Map<number, string> {
-  return new Map(steps.map((s) => [s.entry, s.kind === 'add' ? s.label : s.existing.label]));
+  return new Map(
+    steps.flatMap((s) =>
+      s.kind === 'unplaced' ? [] : [[s.entry, s.kind === 'add' ? s.label : s.existing.label]],
+    ),
+  );
 }
 
-/**
- * Resolve a member reference (`accountUuid ?? label` of the source account) to an account of the
- * file — by login first, then by label — or, failing that, to an account already stored here by
- * login. Undefined when it names neither.
- */
+// A member names a file entry by login, then by label, else an account here by login; never a guess.
 function resolveMember(
   ref: string,
   input: PlanInput,
   labels: ReadonlyMap<number, string>,
 ): MemberTarget | undefined {
   const accounts = input.payload.accounts;
-  let entry = accounts.findIndex((a) => loginOf(a) === ref);
+  const login = memberLogin(ref);
+  const logins = accounts.map((a, entry) => ({ ...loginOf(a), entry }));
+  if (loginsMatching(logins, login).length > 1) return undefined;
+  let entry = findLogin(logins, login)?.entry ?? -1;
   if (entry < 0) entry = accounts.findIndex((a) => a.label === ref);
-  if (entry >= 0) return { entry, label: labels.get(entry) ?? accounts[entry]!.label };
-  const local = input.accounts.find((a) => a.accountUuid === ref);
+  if (entry >= 0) {
+    const label = labels.get(entry);
+    return label === undefined ? undefined : { entry, label };
+  }
+  const local = findLogin(input.accounts, login);
   return local !== undefined ? { existingId: local.id, label: local.label } : undefined;
 }
 
@@ -325,7 +345,7 @@ function resolveMember(
 function localIdOf(target: MemberTarget, steps: readonly AccountStep[]): string | undefined {
   if (target.existingId !== undefined) return target.existingId;
   const step = steps.find((s) => s.entry === target.entry);
-  return step !== undefined && step.kind !== 'add' ? step.existing.id : undefined;
+  return step?.kind === 'skip' || step?.kind === 'replace' ? step.existing.id : undefined;
 }
 
 /** The id the plan names an account the import adds by, until it is stored: no account here can
@@ -556,10 +576,21 @@ function fileReserved(input: PlanInput, steps: readonly AccountStep[]): Set<numb
  * will. The login the file's entry states beside its tokens is not counted: the engine is given
  * only the tokens, so a login they do not name is never recorded.
  */
-function newLoginOf(step: AccountStep, input: PlanInput): string | undefined {
+function newLoginOf(
+  step: AccountStep,
+  input: PlanInput,
+): { accountUuid: string; organizationUuid?: string } | undefined {
   if (step.kind !== 'replace' || step.existing.accountUuid !== undefined) return undefined;
-  const login = input.payload.accounts[step.entry]!.bundle?.oauthAccount?.accountUuid;
-  return typeof login === 'string' && login !== '' ? login : undefined;
+  const block = input.payload.accounts[step.entry]!.bundle?.oauthAccount;
+  const login = {
+    accountUuid: nonEmptyText(block?.accountUuid),
+    organizationUuid: nonEmptyText(block?.organizationUuid),
+  };
+  if (login.accountUuid === undefined) return undefined;
+  return {
+    accountUuid: login.accountUuid,
+    ...(login.organizationUuid !== undefined ? { organizationUuid: login.organizationUuid } : {}),
+  };
 }
 
 /**
@@ -578,12 +609,11 @@ async function decideRules(
   const forRule = fileReserved(input, steps);
   const pending: PendingImportAccount[] = steps.flatMap((s) => {
     if (s.kind !== 'add') return [];
-    const login = loginOf(input.payload.accounts[s.entry]!);
     return [
       {
         id: pendingId(s.entry),
         label: s.label,
-        ...(login !== undefined ? { accountUuid: login } : {}),
+        ...loginOf(input.payload.accounts[s.entry]!),
         withTokens: s.withTokens,
         // Stored kept out until its rule takes it, or for good when it has none here.
         autoSwitchExcluded: s.autoSwitchExcluded || forRule.has(s.entry),
@@ -595,9 +625,7 @@ async function decideRules(
   if (sent.length === 0) return { handOffs: [], seats: [], labels };
   const logins = steps.flatMap((s) => {
     const login = newLoginOf(s, input);
-    return s.kind === 'replace' && login !== undefined
-      ? [{ id: s.existing.id, accountUuid: login }]
-      : [];
+    return s.kind === 'replace' && login !== undefined ? [{ id: s.existing.id, ...login }] : [];
   });
   const keepOut = steps.flatMap((s) =>
     s.kind === 'add' && forRule.has(s.entry) ? [pendingId(s.entry)] : [],
@@ -981,6 +1009,8 @@ function describeAccountStep(step: AccountStep, platform: NodeJS.Platform): stri
       );
     case 'skip':
       return `${safe(step.existing.label)}: ${safe(step.reason)} - left as it is`;
+    case 'unplaced':
+      return `${safe(step.label)}: ${safe(step.reason)} - left out`;
     case 'replace':
       return (
         `${safe(step.existing.label)}: already stored here - its tokens are replaced if the file's ` +

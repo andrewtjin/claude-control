@@ -2,7 +2,7 @@
 // between accounts.json and groups.json (and their crash-safe order), the strict schema-2 loader,
 // the schema-1 migration, and the downgrade fence an older build meets.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,10 +12,28 @@ import {
   MAX_RULE_ACCOUNTS,
   MAX_RULE_FOLDERS,
   MAX_RESERVED_ACCOUNTS,
+  assertReadableRulesSchema,
 } from './vault.js';
 import { InsecurePassthroughProtector } from './dpapi.js';
 import { UnknownAccountError, VaultError } from './errors.js';
 import type { CredentialBundle } from './types.js';
+
+// Fails the rename onto one named vault file, so a test can see which file a write reaches first.
+const renameFault = vi.hoisted(() => ({ target: '' }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rename: ((from: string, to: string): Promise<void> => {
+      if (renameFault.target !== '' && String(to).endsWith(renameFault.target)) {
+        const err: NodeJS.ErrnoException = new Error('EIO: i/o error, rename');
+        err.code = 'EIO';
+        return Promise.reject(err);
+      }
+      return actual.rename(from, to);
+    }) as typeof actual.rename,
+  };
+});
 
 // Folder keys fold case on Windows, so every vault is pinned to 'win32' — the box this runs on is
 // win32 anyway, but pinning keeps the folder assertions deterministic on any host.
@@ -33,6 +51,7 @@ async function vaultAt(platform: NodeJS.Platform = 'win32') {
   };
 }
 afterEach(async () => {
+  renameFault.target = '';
   await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
   dirs = [];
 });
@@ -1011,5 +1030,176 @@ describe('groups.json keeps fields this build does not know', () => {
     const rules = (await readJson(rulesPath)).rules as Record<string, unknown>[];
     expect(rules).toHaveLength(1);
     expect(rules[0]!.futureScopes).toEqual([rules[0]!.id]);
+  });
+});
+
+const orgBundle = (token: string, organization: string): CredentialBundle => ({
+  claudeAiOauth: { accessToken: token, refreshToken: 'r-' + token, expiresAt: 999 },
+  oauthAccount: {
+    accountUuid: 'uuid-me',
+    emailAddress: 'me@example.com',
+    organizationUuid: organization,
+  },
+});
+
+async function appendSharedRow(accountsPath: string, row: Record<string, unknown>): Promise<void> {
+  const accounts = await readJson(accountsPath);
+  (accounts.accounts as Record<string, unknown>[]).push({
+    quarantined: false,
+    createdAtMs: 5,
+    updatedAtMs: 5,
+    ...row,
+  });
+  await writeFile(accountsPath, JSON.stringify(accounts), 'utf8');
+}
+
+describe('one account in two organizations, across the two files', () => {
+  it('keeps a shared row of another organization beside the reserved one', async () => {
+    const { v, accountsPath } = await vaultAt();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.createRule({ folders: ['C:\\w'], include: [work.id] });
+    await appendSharedRow(accountsPath, {
+      id: 'personal-row',
+      label: 'personal',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-b',
+    });
+    expect((await v.listAccounts()).map((r) => r.id)).toEqual(['personal-row']);
+  });
+
+  it('still drops a shared row of the reserved organization', async () => {
+    const { v, accountsPath } = await vaultAt();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.createRule({ folders: ['C:\\w'], include: [work.id] });
+    await appendSharedRow(accountsPath, {
+      id: 'stray-dup',
+      label: 'work-again',
+      accountUuid: 'uuid-me',
+      organizationUuid: 'org-a',
+    });
+    expect((await v.listAccounts()).map((r) => r.id)).toEqual([]);
+  });
+
+  it('reads two schema-1 groups holding the account in two organizations', async () => {
+    const { v, vaultDir, rulesPath } = await vaultAt();
+    const member = (id: string, organizationUuid: string) => ({
+      id,
+      label: id,
+      accountUuid: 'uuid-me',
+      organizationUuid,
+      quarantined: false,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    });
+    const group = (id: string, m: ReturnType<typeof member>, folder: string) => ({
+      id,
+      label: id,
+      members: [m],
+      activeId: null,
+      folders: [folder],
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    });
+    await mkdir(vaultDir, { recursive: true });
+    const legacy = (orgB: string) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        generation: 0,
+        groups: [
+          group('g1', member('m1', 'org-a'), 'C:\\one'),
+          group('g2', member('m2', orgB), 'C:\\two'),
+        ],
+      });
+    await writeFile(rulesPath, legacy('org-b'), 'utf8');
+    expect((await v.listRules()).map((r) => r.include)).toEqual([['m1'], ['m2']]);
+    await writeFile(rulesPath, legacy('org-a'), 'utf8');
+    await expect(v.listRules()).rejects.toThrow(/appears in more than one group/);
+  });
+});
+
+describe('schema tag 5 while one account is held in two organizations', () => {
+  const tag = async (rulesPath: string): Promise<unknown> =>
+    (await readJson(rulesPath)).schemaVersion;
+
+  it('this build reads 5, and a build that reads only 2 to 4 refuses it', () => {
+    expect(() => assertReadableRulesSchema(5)).not.toThrow();
+    expect(() => assertReadableRulesSchema(5, [2, 3, 4])).toThrow(/unsupported schemaVersion/);
+  });
+
+  it('is written for two shared rows, in a vault with no rules, and dropped once one goes', async () => {
+    const { v, rulesPath } = await vaultAt();
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    const personal = await v.addAccount('personal', orgBundle('p', 'org-b'));
+    expect(await tag(rulesPath)).toBe(5);
+    expect((await readJson(rulesPath)).rules).toEqual([]);
+    await v.removeAccount(personal.id);
+    expect(await tag(rulesPath)).toBe(2);
+  });
+
+  it('is written for a shared and a reserved row, and dropped once one goes', async () => {
+    const { v, rulesPath } = await vaultAt();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    await v.createRule({ folders: ['C:\\w'], include: [work.id] });
+    expect(await tag(rulesPath)).toBe(2);
+    const personal = await v.addAccount('personal', orgBundle('p', 'org-b'));
+    expect(await tag(rulesPath)).toBe(5);
+    await v.removeAccount(personal.id);
+    expect(await tag(rulesPath)).toBe(2);
+  });
+
+  it('is written for two reserved rows, and dropped once one goes', async () => {
+    const { v, rulesPath } = await vaultAt();
+    const work = await v.addAccount('work', orgBundle('w', 'org-a'));
+    const personal = await v.addAccount('personal', orgBundle('p', 'org-b'));
+    await v.createRule({ folders: ['C:\\w'], include: [work.id, personal.id] });
+    expect(await tag(rulesPath)).toBe(5);
+    await v.removeAccount(personal.id);
+    expect(await tag(rulesPath)).toBe(2);
+  });
+
+  it('reaches groups.json before accounts.json on the way up', async () => {
+    const { v, accountsPath, rulesPath } = await vaultAt();
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    renameFault.target = 'accounts.json';
+    await expect(v.addAccount('personal', orgBundle('p', 'org-b'))).rejects.toThrow('EIO');
+    renameFault.target = '';
+    expect(await tag(rulesPath)).toBe(5);
+    expect((await readJson(accountsPath)).accounts as unknown[]).toHaveLength(1);
+  });
+
+  it('leaves groups.json for after accounts.json on the way down', async () => {
+    const { v, accountsPath, rulesPath } = await vaultAt();
+    await v.addAccount('work', orgBundle('w', 'org-a'));
+    const personal = await v.addAccount('personal', orgBundle('p', 'org-b'));
+    renameFault.target = 'groups.json';
+    await expect(v.removeAccount(personal.id)).rejects.toThrow('EIO');
+    renameFault.target = '';
+    expect((await readJson(accountsPath)).accounts as unknown[]).toHaveLength(1);
+    expect(await tag(rulesPath)).toBe(5);
+  });
+
+  it('is stamped by the heal when a pair is found under a lower tag or no groups.json', async () => {
+    for (const lower of [undefined, 2]) {
+      const { v, accountsPath, rulesPath } = await vaultAt();
+      await v.addAccount('work', orgBundle('w', 'org-a'));
+      await appendSharedRow(accountsPath, {
+        id: 'personal-row',
+        label: 'personal',
+        accountUuid: 'uuid-me',
+        organizationUuid: 'org-b',
+      });
+      if (lower === undefined) await rm(rulesPath, { force: true });
+      else {
+        await writeFile(
+          rulesPath,
+          JSON.stringify({ schemaVersion: lower, generation: 0, reserved: [], rules: [] }),
+          'utf8',
+        );
+      }
+      expect((await v.listAccounts()).map((r) => r.id)).toHaveLength(2);
+      expect(await v.heal()).toBe(true);
+      expect(await tag(rulesPath)).toBe(5);
+      expect(await v.heal()).toBe(false);
+    }
   });
 });

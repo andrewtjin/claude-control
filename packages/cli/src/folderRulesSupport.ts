@@ -89,19 +89,29 @@ export function olderDaemonReason(
 /** The settings-report row a daemon that reads parallel sessions writes. */
 export const SESSION_LEASES_REPORT_ROW = 'parallel sessions';
 
+export const TWO_ORGANIZATIONS_REPORT_ROW = 'one account in two organizations';
+
 /** The kinds of rule an older daemon may not be able to read. */
-export type GatedScope = 'alias' | 'lease';
+export type GatedScope = 'alias' | 'lease' | 'organizations';
 
 /** The report row of each gated kind, and how its refusal names it. */
-const GATED: Record<GatedScope, { row: string; name: string; harm: string }> = {
+const GATED: Record<GatedScope, { row: string; name: string; unreadable: string; harm: string }> = {
   alias: {
     row: SESSION_ALIAS_RULES_REPORT_ROW,
     name: 'session alias rules',
+    unreadable: 'a rules file that holds one',
     harm: 'and would route a named session by its folder alone',
   },
   lease: {
     row: SESSION_LEASES_REPORT_ROW,
     name: 'parallel sessions',
+    unreadable: 'a rules file that holds one',
+    harm: 'and would stop maintaining every slot until restarted on this build',
+  },
+  organizations: {
+    row: TWO_ORGANIZATIONS_REPORT_ROW,
+    name: 'storing one account in two organizations',
+    unreadable: 'the rules file once one is stored',
     harm: 'and would stop maintaining every slot until restarted on this build',
   },
 };
@@ -122,22 +132,25 @@ export function olderDaemonScopeReason(
   if (heartbeat.state !== 'alive') return undefined;
   if (reportSupportsScope(report, kind)) return undefined;
   const build = report?.settings.find((r) => r.name === 'daemon build')?.value;
-  const { name, harm } = GATED[kind];
+  const { name, unreadable, harm } = GATED[kind];
   if (kind === 'alias') {
     return (
       `the running daemon${build !== undefined ? ` (${build})` : ''} predates ${name}: it cannot ` +
-      `read a rules file that holds one, ${harm}. Restart it on this build first: cctl daemon restart`
+      `read ${unreadable}, ${harm}. Restart it on this build first: cctl daemon restart`
     );
   }
   return (
     `the running daemon${build !== undefined ? ` (${build})` : ''} predates ${name}: it cannot ` +
-    `read a rules file that holds one, ${harm}. Restart it first: cctl daemon restart`
+    `read ${unreadable}, ${harm}. Restart it first: cctl daemon restart`
   );
 }
 
 /** The first cctl version that reads a rules file holding a parallel session. An install at or past
  *  it is no risk, whatever this build's own version is. */
 export const PARALLEL_SESSIONS_SINCE = '1.1.0';
+
+// Must name the first published release that ships tag 5; until then that release is assumed 1.1.0.
+export const TWO_ORGANIZATIONS_SINCE = '1.1.0';
 
 /** Where the cctl installs that could next touch this vault are, and what version each is. */
 export interface InstallLookup {
@@ -180,18 +193,22 @@ function olderThan(version: string | undefined, build: string): boolean {
  */
 export function olderInstallReason(
   lookup: InstallLookup = defaultInstallLookup(),
+  kind: 'lease' | 'organizations' = 'lease',
 ): string | undefined {
+  const { name } = GATED[kind];
+  const during = kind === 'lease' ? 'while one runs' : 'once one is stored';
   const tail =
-    'while one runs it cannot read the rules file, so every command it runs would fail. Update ' +
+    `${during} it cannot read the rules file, so every command it runs would fail. Update ` +
     'that install first (npm i -g @andrewtjin/cctl)';
   const version = (path: string): string | undefined => {
     const v = lookup.versionOf(path);
-    return olderThan(v, PARALLEL_SESSIONS_SINCE) ? v!.replace(/^v/, '') : undefined;
+    const since = kind === 'lease' ? PARALLEL_SESSIONS_SINCE : TWO_ORGANIZATIONS_SINCE;
+    return olderThan(v, since) ? v!.replace(/^v/, '') : undefined;
   };
   const onPath = lookup.onPath();
   const pathOld = onPath === undefined ? undefined : version(onPath);
   if (pathOld !== undefined) {
-    return `the cctl at ${onPath} (v${pathOld}) predates parallel sessions: ${tail}`;
+    return `the cctl at ${onPath} (v${pathOld}) predates ${name}: ${tail}`;
   }
   // Every profile's wrapper: Windows PowerShell and PowerShell 7 each load their own, and any of
   // them may be the one a terminal runs.
@@ -201,7 +218,7 @@ export function olderInstallReason(
   if (entry !== undefined && entryOld !== undefined) {
     return (
       `the PowerShell claude wrapper runs the cctl at ${entry} (v${entryOld}), which predates ` +
-      `parallel sessions: ${tail}, then point the wrapper at it (replace the old one in your ` +
+      `${name}: ${tail}, then point the wrapper at it (replace the old one in your ` +
       'profile with the output of: cctl shell-init powershell)'
     );
   }
@@ -210,8 +227,8 @@ export function olderInstallReason(
   const autoOld = version(auto.execute);
   if (autoOld === undefined) return undefined;
   return (
-    `the ${auto.noun} starts the cctl at ${auto.execute} (v${autoOld}), which predates parallel ` +
-    'sessions: while one runs, the daemon it starts cannot read the rules file and would maintain ' +
+    `the ${auto.noun} starts the cctl at ${auto.execute} (v${autoOld}), which predates ${name}: ` +
+    `${during}, the daemon it starts cannot read the rules file and would maintain ` +
     'no slot at all. Update that install first (npm i -g @andrewtjin/cctl), then cctl daemon install'
   );
 }
