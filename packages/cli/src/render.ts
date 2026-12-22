@@ -378,7 +378,7 @@ export interface DaemonStatusView {
   task: AutostartQuery;
   heartbeat: HeartbeatReading;
   paired: boolean;
-  relayUrl: string;
+  relayUrl: string | undefined;
 }
 
 /** The command a reader runs to get the daemon up: install autostart where a backend exists,
@@ -396,10 +396,16 @@ export function renderDaemonStatus(
   return [
     taskLine(view.task, palette),
     heartbeatLine(view, palette),
-    view.paired
-      ? `${palette.green('[ok]')} paired with the relay`
-      : `${palette.yellow('[--]')} not paired — see: cctl pair`,
-    `${palette.dim('relay:')} ${view.relayUrl}`,
+    ...(view.relayUrl === undefined
+      ? [
+          `${palette.yellow('[--]')} no relay configured: Discord control is off (see docs/SELF_HOST.md)`,
+        ]
+      : [
+          view.paired
+            ? `${palette.green('[ok]')} paired with the relay`
+            : `${palette.yellow('[--]')} not paired — see: cctl pair`,
+          `${palette.dim('relay:')} ${view.relayUrl}`,
+        ]),
   ].join('\n');
 }
 

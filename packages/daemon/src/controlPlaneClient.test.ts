@@ -591,6 +591,26 @@ describe('ControlPlaneClient', () => {
       expect(titles()).toEqual(['from-last-run']);
     });
 
+    it('no relay configured: even a paired daemon dials nothing and queues nothing', async () => {
+      let socketsOpened = 0;
+      client = new ControlPlaneClient({
+        url: undefined,
+        identityStore: memoryIdentityStore({ daemonId: 'd1', daemonToken: 't1' }),
+        store,
+        hostLabel: 'h',
+        createSocket: (url) => {
+          socketsOpened += 1;
+          return new WebSocket(url);
+        },
+      });
+      // The same terminal rejection as an unpaired daemon, so the daemon keeps serving locally.
+      await expect(client.connect()).rejects.toBeInstanceOf(ControlPlaneRejectionError);
+      await expect(client.connect()).rejects.toThrow(/no relay.*cctl settings set relay/s);
+      expect(socketsOpened).toBe(0);
+      client.send(note('after'));
+      expect(titles()).toEqual([]);
+    });
+
     it('a terminally rejected hello stops queueing and keeps rows already queued', async () => {
       const badRelay = new FakeRelay({ rejectHello: true });
       await badRelay.listen();

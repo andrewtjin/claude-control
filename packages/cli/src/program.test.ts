@@ -255,6 +255,34 @@ describe('buildProgram', () => {
     expect(pair?.registeredArguments.map((a) => a.name())).toContain('code');
   });
 
+  describe('pair, by where the relay comes from', () => {
+    let dir = '';
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'cctl-pair-cli-'));
+      settingsIo.configPath = join(dir, 'config.json');
+      vi.stubEnv('CCTL_RELAY_URL', '');
+    });
+    afterEach(async () => {
+      settingsIo.configPath = '';
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('refuses with the way to set one when no relay is configured', async () => {
+      const r = await runCli(['pair', 'abc123']);
+      expect(r.exited).toBe(true);
+      expect(r.err).toMatch(/no relay.*cctl settings set relay/s);
+      expect(r.out).not.toContain('Pairing against');
+    });
+
+    it('pairs against the relay saved in config.json', async () => {
+      await writeFile(settingsIo.configPath, '{"relayUrl":"wss://relay.example.com"}', 'utf8');
+      // Codeless and off a terminal, it stops at the code prompt: past the relay check.
+      const r = await runCli(['pair']);
+      expect(r.err).toContain('no code given');
+    });
+  });
+
   it('nests account subcommands including both in-place re-login verbs', () => {
     const accounts = buildProgram().commands.find((c) => c.name() === 'accounts');
     const subs = accounts?.commands.map((c) => c.name()).sort();

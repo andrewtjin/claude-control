@@ -720,7 +720,7 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
   //     exactly as a synchronous startup failure always did.
   void daemon.start().catch((err: unknown) => {
     if (err instanceof ControlPlaneRejectionError) {
-      logger.error({ err }, 'control plane refused this daemon; running local-only');
+      logger.error({ err }, 'not connected to a control plane; running local-only');
       return;
     }
     logger.error({ err }, 'daemon failed to start');
@@ -730,7 +730,7 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
   heartbeat.start();
 
   process.stdout.write(
-    `Daemon running (relay: ${relayUrl}${autoSwitcher ? `, auto-switch: on${greedy ? ' (greedy)' : ''}` : ''}). Ctrl+C to stop.\n`,
+    `Daemon running (relay: ${relayUrl ?? 'none'}${autoSwitcher ? `, auto-switch: on${greedy ? ' (greedy)' : ''}` : ''}). Ctrl+C to stop.\n`,
   );
 
   const shutdown = (): void => {

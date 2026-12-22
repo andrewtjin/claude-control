@@ -36,6 +36,7 @@ import { olderInstallReason } from './folderRulesSupport.js';
 import {
   ControlPlaneClient,
   ExhaustionLog,
+  NO_RELAY_MESSAGE,
   Store,
   DEFAULT_SECRET_HEADER,
   aggregateTokenStats,
@@ -202,7 +203,6 @@ import {
   autoSwitchPolicyOf,
   checkSettingValue,
   daemonSettingsPath,
-  DEFAULT_RELAY_URL,
   daemonConfigPath,
   findDaemonEnvSetting,
   forgetDaemonSetting,
@@ -717,12 +717,12 @@ export function buildProgram(): Command {
     .option('--reconfigure', 're-run every step even when setup already looks complete')
     .option(
       '--relay <url>',
-      'relay WebSocket url to pair against (else CCTL_RELAY_URL or the built-in)',
+      'relay WebSocket url to pair against (else CCTL_RELAY_URL or relayUrl in config.json)',
     )
     .action(async (opts: { reconfigure?: boolean; relay?: string }) => {
       const { io, close } = createWizardIo();
       try {
-        const outcome = await runSetup(buildSetupDeps(io, opts.relay), {
+        const outcome = await runSetup(buildSetupDeps(io, await resolveRelayUrl(opts.relay)), {
           reconfigure: Boolean(opts.reconfigure),
         });
         // The wizard prints its own refusal line; only the exit code is set here.
@@ -749,8 +749,7 @@ export function buildProgram(): Command {
     .option('--pair <code>', 'pairing code from Discord /pair (adopts a new identity)')
     .option(
       '--relay <url>',
-      // Derived from the constant, never restated, so help text cannot drift from behavior.
-      `control-plane WebSocket url (default CCTL_RELAY_URL, relayUrl in config.json, or ${DEFAULT_RELAY_URL})`,
+      'control-plane WebSocket url (else CCTL_RELAY_URL or relayUrl in config.json; none = local-only)',
     )
     .option(
       '--auto-switch',
@@ -999,10 +998,7 @@ export function buildProgram(): Command {
         join(dataDir, 'daemon-identity.enc'),
         defaultProtector(),
       ).load();
-      // Same reason as `cctl settings`: status must show the relay the daemon would dial,
-      // which means honoring config.json rather than env + defaults alone.
-      const statusFileConfig = (await readDaemonConfigFile(daemonConfigPath())) ?? {};
-      const relayUrl = resolveDaemonConfig(process.env, {}, statusFileConfig).values.relayUrl;
+      const relayUrl = await resolveRelayUrl();
 
       process.stdout.write(
         renderDaemonStatus(
@@ -1021,7 +1017,8 @@ export function buildProgram(): Command {
     .argument('[code]', 'the one-time code from Discord /pair (prompted if omitted)')
     .option('--relay <url>', 'relay WebSocket url to pair against')
     .action(async (codeArg: string | undefined, opts: { relay?: string }) => {
-      const relayUrl = resolveRelayUrl(opts.relay);
+      const relayUrl = await resolveRelayUrl(opts.relay);
+      if (relayUrl === undefined) fail(NO_RELAY_MESSAGE);
       let raw = codeArg;
       if (raw === undefined) {
         if (!(process.stdin.isTTY && process.stdout.isTTY)) {
@@ -1060,7 +1057,7 @@ export function buildProgram(): Command {
   program
     .command('run')
     .description(
-      '(needs the running daemon + hosted bot) start a remote session (drive it from Discord)',
+      '(needs the running daemon + a paired bot) start a remote session (drive it from Discord)',
     )
     .allowUnknownOption(true)
     .action(() =>
@@ -1188,12 +1185,14 @@ function createWizardIo(): { io: WizardIo; close: () => void } {
   return { io, close: () => rl.close() };
 }
 
-/** Resolve the effective relay url with the standard flag > env > default precedence (the same
- *  resolution the daemon uses, so a `cctl pair`/`cctl setup` targets exactly what the daemon
- *  will later connect to). */
-function resolveRelayUrl(relayFlag?: string): string {
-  return resolveDaemonConfig(process.env, relayFlag !== undefined ? { relay: relayFlag } : {})
-    .values.relayUrl;
+// The daemon's own resolution, so pairing, setup and status name the relay it will dial.
+async function resolveRelayUrl(relayFlag?: string): Promise<string | undefined> {
+  const fileConfig = (await readDaemonConfigFile(daemonConfigPath())) ?? {};
+  return resolveDaemonConfig(
+    process.env,
+    relayFlag !== undefined ? { relay: relayFlag } : {},
+    fileConfig,
+  ).values.relayUrl;
 }
 
 /** Whether our managed hooks are present in a profile's settings.json. A missing/unreadable
@@ -1211,7 +1210,7 @@ async function hooksInstalledAt(settingsPath: string): Promise<boolean> {
 /** One pairing attempt against `relayUrl`, bounded by the wizard's own deadline (connect()
  *  reconnects forever, so without this it would hang on an unreachable relay). Adopts and
  *  persists the daemon identity on success; the transient client is always torn down. */
-async function attemptPair(code: string, relayUrl: string): Promise<PairResult> {
+async function attemptPair(code: string, relayUrl: string | undefined): Promise<PairResult> {
   const paths = defaultPaths();
   const dataDir = dirname(paths.vaultDir);
   const store = new Store(daemonDbPath(paths));
@@ -1252,12 +1251,11 @@ async function verifyDaemonAlive(options: { wait?: boolean } = {}): Promise<bool
 }
 
 /** Assemble the production `SetupDeps` for one wizard run. */
-function buildSetupDeps(io: WizardIo, relayFlag?: string): SetupDeps {
+function buildSetupDeps(io: WizardIo, relayUrl: string | undefined): SetupDeps {
   const paths = defaultPaths();
   const dataDir = dirname(paths.vaultDir);
   const settingsPath = join(paths.claudeDir, 'settings.json');
   const identityPath = join(dataDir, 'daemon-identity.enc');
-  const relayUrl = resolveRelayUrl(relayFlag);
   const engine = buildEngine(paths);
   // One host snapshot for the whole wizard run: the re-entry check, the final step, and its
   // wording all reason from the same facts.
@@ -1344,7 +1342,7 @@ async function readStatusSummary(): Promise<SetupSummary> {
     ...(parallelSessions.length > 0 ? { parallelSessions } : {}),
     hooksInstalled,
     hooksProfilePath: settingsPath,
-    relayUrl: resolveRelayUrl(),
+    relayUrl: await resolveRelayUrl(),
     autostart: readAutostartState(),
     daemonAlive: heartbeat.state === 'alive',
     paired: identity !== undefined,

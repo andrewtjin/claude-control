@@ -12,7 +12,6 @@
 import type { StoredAccount } from '@claude-control/switch-engine';
 import { renderDoctor, summarize, type DoctorCheck, type RelayProbe } from './doctor.js';
 import { PLAIN_PALETTE, sanitizeForTerminal, type Palette } from './ansi.js';
-import { BOT_INVITE_URL, BOT_USER_INSTALL_URL } from './settings.js';
 import { MANUAL_START_HINT, type AutostartResult, type AutostartState } from './autostart.js';
 
 // ---------------------------------------------------------------------------
@@ -77,8 +76,8 @@ export interface SetupDeps {
     detail: string;
   }>;
 
-  /** The relay URL in effect (default, env, or a value the caller resolved from a flag). */
-  relayUrl: string;
+  // Undefined = no relay configured: the wizard sets up local-only.
+  relayUrl: string | undefined;
   /** Probe the relay's health endpoint. */
   probeRelay(url: string): Promise<RelayProbe>;
 
@@ -215,7 +214,7 @@ export interface SetupSummary {
   parallelSessions?: { label: string; inUse: string; running: boolean }[];
   hooksInstalled: boolean;
   hooksProfilePath: string;
-  relayUrl: string;
+  relayUrl: string | undefined;
   autostart: AutostartState;
   daemonAlive: boolean;
   paired: boolean;
@@ -265,9 +264,12 @@ export function renderSetupSummary(
           )
         : warn('daemon: no autostart registered — run: cctl daemon install');
 
-  const pairingLine = s.paired
-    ? ok('discord: paired')
-    : warn('discord: local-only (not paired) — pair later: cctl setup --reconfigure');
+  const pairingLine =
+    s.relayUrl === undefined
+      ? warn('discord: local-only (no relay configured; to add Discord see docs/SELF_HOST.md)')
+      : s.paired
+        ? ok('discord: paired')
+        : warn('discord: local-only (not paired) — pair later: cctl setup --reconfigure');
 
   // An account a parallel session holds is out of the pool until that session ends; say so beside
   // the accounts, since no switch reaches it meanwhile. One whose processes all exited is a warning:
@@ -293,11 +295,11 @@ export function renderSetupSummary(
     accountsLine,
     ...sessionsLine,
     hooksLine,
-    `${palette.dim('relay:')} ${s.relayUrl}`,
+    ...(s.relayUrl === undefined ? [] : [`${palette.dim('relay:')} ${s.relayUrl}`]),
     daemonLine,
     pairingLine,
   ];
-  if (opts.firstPollNote && s.paired) {
+  if (opts.firstPollNote && s.paired && s.relayUrl !== undefined) {
     lines.push('');
     lines.push(
       palette.dim(
@@ -471,30 +473,43 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
 
   // ---- [6/8] relay ----
   step(6, 'Relay');
-  io.write(`Relay URL: ${p.bold(deps.relayUrl)}\n`);
-  io.write(p.dim('Override with `cctl daemon run --relay <url>` or the CCTL_RELAY_URL env var.\n'));
-  const probe = await deps.probeRelay(deps.relayUrl);
-  io.write(
-    (probe.reachable ? `${p.green('[ok]')} ` : `${p.yellow('[--]')} `) +
-      probe.detail +
-      (probe.reachable ? '' : ' — setup can still finish; pairing below may fail.') +
-      '\n',
-  );
+  const { relayUrl } = deps;
+  if (relayUrl === undefined) {
+    io.write(
+      'No relay configured: this is a local-only setup, with everything in your terminal.\n',
+    );
+    io.write(
+      p.dim(
+        'Discord control needs a bot you run yourself (see docs/SELF_HOST.md). Once it is up: ' +
+          '`cctl settings set relay <url>`, then `cctl setup --reconfigure`.\n',
+      ),
+    );
+  } else {
+    io.write(`Relay URL: ${p.bold(relayUrl)}\n`);
+    io.write(
+      p.dim('Override with `cctl daemon run --relay <url>` or the CCTL_RELAY_URL env var.\n'),
+    );
+    const probe = await deps.probeRelay(relayUrl);
+    io.write(
+      (probe.reachable ? `${p.green('[ok]')} ` : `${p.yellow('[--]')} `) +
+        probe.detail +
+        (probe.reachable ? '' : ' — setup can still finish; pairing below may fail.') +
+        '\n',
+    );
+  }
 
   // ---- [7/8] pairing ----
   step(7, 'Pair with Discord');
   let paired = await deps.isPaired();
-  if (paired) {
+  if (relayUrl === undefined) {
+    io.write(p.dim('Skipped: there is no relay to pair with.\n'));
+  } else if (paired) {
     io.write(
       `${p.green('Already paired.')} Re-pair later with \`cctl daemon run --pair <code>\`.\n`,
     );
   } else {
     io.write(
       'In your Discord server (or a DM with the bot), run `/pair` to get a one-time code.\n',
-    );
-    io.write(`No server with the bot yet? Add it first: ${BOT_INVITE_URL}\n`);
-    io.write(
-      `Or add it to just your account (no server needed) and DM it: ${BOT_USER_INSTALL_URL}\n`,
     );
     io.write(`Enter it below, or type ${p.bold('s')} to skip and set up local-only.\n`);
     for (;;) {

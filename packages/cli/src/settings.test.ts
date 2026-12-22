@@ -6,9 +6,7 @@ import type { Paths } from '@claude-control/switch-engine';
 import type { SettingRow } from '@claude-control/shared-protocol';
 import { ANSI_PALETTE, PLAIN_PALETTE, type Palette } from './ansi.js';
 import {
-  BOT_INVITE_URL,
   DAEMON_ENV_SETTINGS,
-  DEFAULT_RELAY_URL,
   applyFileEnv,
   autoSwitchPolicyOf,
   checkSettingValue,
@@ -99,7 +97,7 @@ describe('resolveDaemonConfig', () => {
     const dataDir = join('fake', 'data-dir');
     const { values, rows } = resolveDaemonConfig({}, {}, {}, dataDir);
     expect(values).toEqual({
-      relayUrl: DEFAULT_RELAY_URL,
+      relayUrl: undefined,
       autoSwitch: true,
       greedy: true,
       autoSwitchOnFableCap: true,
@@ -137,7 +135,7 @@ describe('resolveDaemonConfig', () => {
     expect(row(rows, 'command output cards').value).toBe('off');
     expect(row(rows, 'identity check').value).toBe('on');
     expect(row(rows, 'full tool output').value).toBe('off');
-    expect(row(rows, 'relay url').value).toBe(DEFAULT_RELAY_URL);
+    expect(row(rows, 'relay url').value).toBe('none');
     expect(row(rows, 'daemon log level').value).toBe('info');
     expect(row(rows, 'daemon log format').value).toBe('auto');
     // An installed daemon has no console, so — unlike the CLI's own log file row — this
@@ -574,49 +572,6 @@ describe('operator config file', () => {
   });
 });
 
-describe('the published default relay', () => {
-  // Guards the one constant a published build cannot take back: shipping a loopback or
-  // plaintext default would leave every fresh install dialing nothing over an unencrypted
-  // socket. Asserts the PROPERTIES that must hold, not the literal hostname, so changing
-  // where the relay lives stays a one-line edit.
-  it('is a secure, non-loopback websocket url', () => {
-    expect(DEFAULT_RELAY_URL.startsWith('wss://')).toBe(true);
-    expect(DEFAULT_RELAY_URL).not.toMatch(/127\.0\.0\.1|localhost|\[::1\]/);
-  });
-});
-
-describe('the bot invite link', () => {
-  /** Discord permission bits this install link must request, by the name of the capability that
-   *  breaks without them. Asserted as bits rather than as the literal mask so a future addition
-   *  reads as one more entry here, not as an unexplained new number. */
-  const REQUIRED_BITS: readonly (readonly [bigint, string])[] = [
-    [1n << 10n, 'View Channel'],
-    [1n << 11n, 'Send Messages'],
-    [1n << 14n, 'Embed Links'],
-    [1n << 15n, 'Attach Files'],
-    [1n << 16n, 'Read Message History'],
-    [1n << 34n, 'Manage Threads'],
-    [1n << 36n, 'Create Private Threads'],
-    [1n << 38n, 'Send Messages in Threads'],
-    // The receipt on a relayed thread message is a reaction. Without this bit the relay works
-    // and the message merely looks ignored, which reads as a dropped relay rather than a
-    // missing grant — and it shipped that way once, undetected, because nothing asserted it.
-    [1n << 6n, 'Add Reactions'],
-  ];
-
-  it('requests every permission the bot actually uses', () => {
-    const mask = new URL(BOT_INVITE_URL).searchParams.get('permissions');
-    expect(mask).not.toBeNull();
-    const granted = BigInt(mask as string);
-    const missing = REQUIRED_BITS.filter(([bit]) => (granted & bit) === 0n).map(([, name]) => name);
-    expect(missing).toEqual([]);
-  });
-
-  it('asks for the command scope, without which the slash commands never appear', () => {
-    expect(new URL(BOT_INVITE_URL).searchParams.get('scope')).toContain('applications.commands');
-  });
-});
-
 describe('relay url precedence', () => {
   const FILE = { relayUrl: 'wss://from-file.example.com' };
 
@@ -644,7 +599,7 @@ describe('relay url precedence', () => {
     expect(row(blankFlag.rows, 'relay url').source).toBe('config');
 
     const allBlank = resolveDaemonConfig({ CCTL_RELAY_URL: '  ' }, { relay: '' }, { relayUrl: '' });
-    expect(allBlank.values.relayUrl).toBe(DEFAULT_RELAY_URL);
+    expect(allBlank.values.relayUrl).toBeUndefined();
     expect(row(allBlank.rows, 'relay url').source).toBe('default');
   });
 
@@ -664,9 +619,10 @@ describe('relay url precedence', () => {
     expect(row(config.rows, 'relay url').source).toBe('flag');
   });
 
-  it('still reaches the built-in default when no source supplies a relay', () => {
+  it('has no relay at all when no source supplies one', () => {
     const config = resolveDaemonConfig({}, {}, {});
-    expect(config.values.relayUrl).toBe(DEFAULT_RELAY_URL);
+    expect(config.values.relayUrl).toBeUndefined();
+    expect(row(config.rows, 'relay url').value).toBe('none');
     expect(row(config.rows, 'relay url').source).toBe('default');
   });
 

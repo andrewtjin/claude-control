@@ -185,6 +185,17 @@ describe('renderSetupSummary', () => {
     ).not.toContain('reach your phone');
     expect(renderSetupSummary(base)).not.toContain('reach your phone');
   });
+
+  it('reads as local-only when no relay is configured, even with a stored pairing', () => {
+    const out = renderSetupSummary({ ...base, relayUrl: undefined }, undefined, {
+      firstPollNote: true,
+    });
+    expect(out).toContain('[--] discord: local-only (no relay configured');
+    expect(out).toContain('docs/SELF_HOST.md');
+    expect(out).not.toContain('discord: paired');
+    expect(out).not.toContain('relay:');
+    expect(out).not.toContain('reach your phone');
+  });
 });
 
 // --- runSetup orchestration ------------------------------------------------------------------
@@ -462,6 +473,39 @@ describe('runSetup', () => {
     expect(pairCalls).toBe(0);
     expect(text()).toContain('local-only');
     expect(text()).toContain('[--] discord: local-only');
+  });
+
+  it('with no relay configured, finishes local-only without probing or asking for a code', async () => {
+    // label=default (Enter), add-more=No. No third answer: pairing must not prompt.
+    const { io, text, writes } = makeIo(['', 'n']);
+    const called: string[] = [];
+    const outcome = await runSetup(
+      makeDeps(io, {
+        relayUrl: undefined,
+        isPaired: () => Promise.resolve(true),
+        probeRelay: () => {
+          called.push('probe');
+          return Promise.resolve({ reachable: true, detail: 'relay healthy' });
+        },
+        pair: () => {
+          called.push('pair');
+          return Promise.resolve({ ok: true });
+        },
+      }),
+    );
+    expect(outcome).toBe('completed');
+    expect(called).toEqual([]);
+    expect(writes.filter((w) => w.startsWith('?Pairing code'))).toEqual([]);
+    const out = text();
+    for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) expect(out).toContain(`[${n}/8]`);
+    expect(out).toContain('docs/SELF_HOST.md');
+    expect(out).toContain('[--] discord: local-only (no relay configured');
+  });
+
+  it('offers no bot install link: the bot to add is whichever one the relay runs', async () => {
+    const { io, text } = makeIo(['', 'n', 's']);
+    await runSetup(makeDeps(io));
+    expect(text()).not.toContain('discord.com/oauth2');
   });
 
   it('re-prompts with an actionable message on a pairing timeout, then succeeds', async () => {

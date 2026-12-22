@@ -720,6 +720,13 @@ describe('renderDaemonStatus', () => {
     expect(out).toMatch(/not paired — see: cctl pair/);
   });
 
+  it('says Discord control is off when no relay is configured, even with a stored pairing', () => {
+    const out = renderDaemonStatus({ ...healthy, relayUrl: undefined });
+    expect(out).toMatch(/\[--\] no relay configured.*docs\/SELF_HOST\.md/);
+    // A pairing with nothing to connect to must not read as a working link.
+    expect(out).not.toMatch(/paired with the relay|cctl pair/);
+  });
+
   it('colors the alive/ok lines green under a palette without changing the plain text', () => {
     const plain = renderDaemonStatus(healthy);
     const colored = renderDaemonStatus(healthy, ANSI_PALETTE);

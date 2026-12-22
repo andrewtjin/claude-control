@@ -9,7 +9,7 @@ const WIDE_BOX_TABLE = [
   '┌───────────────────────────────────────────────────┬────────────────────────────────────┐',
   '│                     Inferred                      │             Confirmed              │',
   '├───────────────────────────────────────────────────┼────────────────────────────────────┤',
-  "│ Target 'wss://cctl.andrewtjin.com'                │ exact match                        │",
+  "│ Target 'wss://relay.example.local'                │ exact match                        │",
   '├───────────────────────────────────────────────────┼────────────────────────────────────┤',
   '│ Merge #6 before Step 3                            │ exact match                        │',
   '├───────────────────────────────────────────────────┼────────────────────────────────────┤',
@@ -48,7 +48,7 @@ describe('formatTables — box-drawing input', () => {
     expect(columnText(out, 0)).toBe(
       [
         'Inferred',
-        "Target 'wss://cctl.andrewtjin.com'",
+        "Target 'wss://relay.example.local'",
         'Merge #6 before Step 3',
         'Precedence --relay > env > config.json > built-in',
         '"Rebase onto post-#6 main"',

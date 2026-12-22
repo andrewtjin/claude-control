@@ -80,7 +80,8 @@ export interface ControlPlaneHandlers {
 // ---------------------------------------------------------------------------
 
 export interface ControlPlaneClientOptions {
-  url: string;
+  // Undefined = no relay configured: connect() rejects without dialing.
+  url: string | undefined;
   identityStore: IdentityStore;
   store: Store;
   handlers?: ControlPlaneHandlers;
@@ -116,6 +117,10 @@ export interface ControlPlaneClientOptions {
 const NOT_PAIRED_MESSAGE =
   'this daemon is not paired (no stored identity) - get a pairing code from the bot with ' +
   '/pair in Discord, then run `cctl daemon run --pair <code>`';
+
+export const NO_RELAY_MESSAGE =
+  'no relay is configured, so Discord control is off - to use it, run your own bot ' +
+  '(see docs/SELF_HOST.md) and save its address with `cctl settings set relay <url>`';
 
 /** A control-plane rejection with NO retry path: not paired, a refused pairing code, or a
  *  hello rejection (revoked token / unsupported protocol). Typed so a composition root can
@@ -224,6 +229,10 @@ export class ControlPlaneClient {
     // A fresh connect() (e.g. after re-pairing) clears any prior terminal rejection.
     this.terminalRejection = false;
     this.undeliverable = false;
+    if (this.opts.url === undefined) {
+      this.stopQueueing('no relay configured');
+      throw new ControlPlaneRejectionError(NO_RELAY_MESSAGE);
+    }
     this.identity = await this.opts.identityStore.load();
     // Unpaired with nothing to pair with: fail HERE, before touching the network. Without this
     // guard the socket's open handler would encode a pair.claim with an empty pairingCode,
@@ -279,9 +288,10 @@ export class ControlPlaneClient {
   // ---- connection setup ----
 
   private openSocket(): void {
-    if (this.stopped) return;
+    const { url } = this.opts;
+    if (this.stopped || url === undefined) return;
     this.state = this.identity ? 'connecting' : 'pairing';
-    const socket = this.opts.createSocket(this.opts.url);
+    const socket = this.opts.createSocket(url);
     this.socket = socket;
     // Bound the whole handshake (connect + hello.result, or pairing + follow-up hello). A relay
     // that accepts the socket but never answers would otherwise leave connect() pending forever.

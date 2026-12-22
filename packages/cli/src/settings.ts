@@ -62,30 +62,6 @@ export type { SettingRow } from '@claude-control/shared-protocol';
  *  rows ('cli build' vs 'daemon build') are how an operator sees that skew. */
 export const VERSION = '1.1.1';
 
-/** The hosted control plane a published build dials with no configuration at all. This is the
- *  last fallback in the precedence ladder, not a lock-in: `--relay`, `CCTL_RELAY_URL`, and
- *  `relayUrl` in `config.json` each override it, so self-hosting never needs a rebuild. */
-export const DEFAULT_RELAY_URL = 'wss://cctl.andrewtjin.com';
-
-/** OAuth2 install link for the shared Discord bot. `applications.commands` is required or
- *  `/pair` never appears in the invited server; the permission bits cover message/embed/file
- *  delivery plus private-thread mode (View Channel and Read Message History included so the
- *  bot can see its host channel and re-fetch its own cards), and Add Reactions, which is how a
- *  relayed thread message gets its delivered receipt.
- *
- *  A grant is consent-based and is NOT pushed to servers that already installed the bot: adding
- *  a bit here only changes what a NEW install asks for. An existing install must be re-invited
- *  through this link before the added permission exists for it. */
-export const BOT_INVITE_URL =
-  'https://discord.com/oauth2/authorize?client_id=1527387188772208790&permissions=395137109056&scope=bot+applications.commands';
-
-/** User-install variant of the invite: adds the app to a Discord ACCOUNT rather than a
- *  server, so `/pair` and DM delivery work with no server at all. No `bot` scope and no
- *  permission bits — a user-installed app has no guild presence (which is also why
- *  private-thread mode still needs the server invite above). */
-export const BOT_USER_INSTALL_URL =
-  'https://discord.com/oauth2/authorize?client_id=1527387188772208790&integration_type=1&scope=applications.commands';
-
 // ---------------------------------------------------------------------------
 // Env parsing (shared with daemonRun.ts — the single source of truth)
 // ---------------------------------------------------------------------------
@@ -392,8 +368,7 @@ export function applyFileEnv(env: NodeJS.ProcessEnv, fileEnv: FileEnv = {}): Nod
 /** Settings an operator persists on this machine. Every field is optional: the file exists to
  *  override selected defaults, never to restate them. */
 export interface DaemonFileConfig {
-  /** The relay to dial. The reason this file exists: a published build bakes one default
-   *  relay URL, and a self-hoster must be able to point at their own without a rebuild. */
+  // Kept in the file so the relay survives a reboot without an env var or a wrapper script.
   relayUrl?: string;
   /** Overrides written by `cctl settings set`, keyed by the env var each stands in for
    *  (`"CCTL_AUTOSWITCH": "off"`). Read UNDER the real environment (`layerFileEnv`), so a
@@ -572,7 +547,8 @@ export interface DaemonRunFlags {
  *  plus the display rows derived from the SAME resolution. */
 export interface DaemonConfig {
   values: {
-    relayUrl: string;
+    // Undefined = no relay: the daemon runs local-only and dials nothing.
+    relayUrl: string | undefined;
     autoSwitch: boolean;
     greedy: boolean;
     autoSwitchOnFableCap: boolean;
@@ -694,7 +670,7 @@ export function resolveDaemonConfig(
   const relayFlag = blankAsUnset(flags.relay);
   const relayEnv = blankAsUnset(env['CCTL_RELAY_URL']);
   const relayFile = blankAsUnset(fileConfig.relayUrl);
-  const relayUrl = relayFlag ?? relayEnv ?? relayFile ?? DEFAULT_RELAY_URL;
+  const relayUrl = relayFlag ?? relayEnv ?? relayFile;
   // Attribute to the source that actually WON, so a config file that is being shadowed by an
   // env var reads as 'env' rather than misleadingly claiming the file is in effect — and a
   // blank source is skipped here too, matching what actually got used.
@@ -929,7 +905,7 @@ export function resolveDaemonConfig(
     },
     {
       name: 'relay url',
-      value: relayUrl,
+      value: relayUrl ?? 'none',
       source: relaySource,
       detail: '--relay, CCTL_RELAY_URL, or relayUrl in config.json',
     },

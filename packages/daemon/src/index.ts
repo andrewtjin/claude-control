@@ -251,6 +251,7 @@ export {
 export {
   ControlPlaneClient,
   ControlPlaneRejectionError,
+  NO_RELAY_MESSAGE,
   type ConnectionState,
   type ControlPlaneClientOptions,
   type ControlPlaneHandlers,
