@@ -139,12 +139,17 @@ user installs (Developer Portal → Installation). Private threads still need a 
 https://discord.com/oauth2/authorize?client_id=<APP_ID>&integration_type=1&scope=applications.commands
 ```
 
-Then, on each machine that runs cctl, save the relay and pair:
+Then, on each machine that runs cctl, save the relay, pair, and restart the daemon, which
+reads both when it starts:
 
 ```
 cctl settings set relay wss://<RELAY_HOSTNAME>
-cctl setup --reconfigure     # enter the code from /pair
+cctl pair                    # enter the code from /pair
+cctl daemon restart
 ```
+
+On a machine that has never run `cctl setup`, save the relay and run `cctl setup` instead: it
+pairs first and starts the daemon afterwards.
 
 `cctl settings set relay` writes `relayUrl` to `config.json` beside the vault, so it
 survives autostart and reboots; `--relay` and `CCTL_RELAY_URL` override it for one run.

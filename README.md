@@ -35,7 +35,8 @@ run yourself:
 
 1. Deploy the bot on a small VPS: see `docs/SELF_HOST.md`.
 2. Point this machine at it: `cctl settings set relay wss://<your hostname>`.
-3. Run `cctl setup --reconfigure` and enter the code that `/pair` gives you in Discord.
+3. Pair: run `cctl pair` and enter the code that `/pair` gives you in Discord.
+4. Restart the daemon so it connects: `cctl daemon restart`.
 
 Without it everything else works from your terminal; see
 [Local-only](#local-only-no-discord) below.
@@ -112,7 +113,7 @@ machine.
 - `docs/ARCHITECTURE.md` — system shape, package boundaries, trust model.
 - `docs/PLATFORM.md` — per-platform caveats (vault encryption, autostart) and the
   Node version floor.
-- `docs/SELF_HOST.md` — run your own control-plane bot instead of the shared one.
+- `docs/SELF_HOST.md` — run the control-plane bot that phone control needs.
 - `docs/VERIFICATION.md` — what's unit-proven vs. what needs on-machine confirmation.
 
 ## License

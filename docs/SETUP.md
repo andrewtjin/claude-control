@@ -1,7 +1,7 @@
 # `cctl setup` walkthrough
 
-`cctl setup` is the guided first-run wizard: one command from a fresh install to a
-paired, autostarting daemon. This page walks every step as it actually runs, including
+`cctl setup` is the guided first-run wizard: one command from a fresh install to an
+autostarting daemon, paired with your Discord bot when a relay is configured. This page walks every step as it actually runs, including
 every unhappy path.
 
 ## Before you start
@@ -20,8 +20,11 @@ error: cctl setup is interactive and needs a terminal. Run it directly in a cons
 ```
 cctl setup                  # run the wizard (skips already-complete steps)
 cctl setup --reconfigure    # force the full walk even when already set up
-cctl setup --relay <url>    # pair against a specific relay instead of the default
+cctl setup --relay <url>    # pair against this relay, for this run only
 ```
+
+`--relay` is not saved, and the daemon the wizard starts only connects to a relay it can find
+itself. Save it first with `cctl settings set relay <url>`; then no flag is needed.
 
 ## Re-entry is free
 
@@ -123,18 +126,20 @@ next turn boundary. `cctl channel status` and `cctl doctor` both report the curr
 
 Prints the effective relay URL (flag → `CCTL_RELAY_URL` env → `relayUrl` in
 `config.json`) and probes its `/health` endpoint. An unreachable relay does not stop
-setup — it's a warning that pairing below may fail, with the same actionable detail
-`cctl doctor` would show.
+setup — it's a warning that pairing below may fail.
 
 With no relay configured, which is how a fresh install starts, this step says the setup
 is local-only and how to add Discord later (`docs/SELF_HOST.md`, then `cctl settings set
-relay <url>` and `cctl setup --reconfigure`). Nothing is probed.
+relay <url>`, `cctl pair` and `cctl daemon restart`). Nothing is probed.
 
 ### [7/8] Pair with Discord
 
 With no relay configured: skipped, since there is nothing to pair with.
 
 If already paired: informational only, with the re-pair command for later.
+
+Pairing a machine whose daemon is already running ends the wizard with one more line: run
+`cctl daemon restart`, because a daemon reads its pairing when it starts.
 
 Otherwise, the instructions come **before** the code prompt:
 
@@ -214,5 +219,5 @@ accounts list`.
 setup` wraps.
 - `docs/PLATFORM.md` — which platforms are supported (Windows and Linux/WSL2 today)
   and what `cctl doctor` checks.
-- `docs/VERIFICATION.md` — what this wizard is held to on a fresh machine: a paired,
+- `docs/VERIFICATION.md` — what this wizard is held to on a fresh machine: an
   autostarted daemon in under ten minutes, without opening a doc to get unstuck.

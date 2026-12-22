@@ -1340,8 +1340,8 @@ cctl pair <code> --relay <url>
 
 Pairing codes are case-insensitive and tolerate stray whitespace/dashes (`AB-CD 12` and
 `abcd12` pair identically). `cctl pair` only adopts and persists the daemon identity —
-start (or restart) the daemon afterward to actually connect (`cctl daemon install` or
-`cctl setup`). It needs a relay: with none configured it stops and says how to set one.
+start (or restart) the daemon afterward to actually connect (`cctl daemon restart`).
+It needs a relay: with none configured it stops and says how to set one.
 
 Failure is reason-specific, never a raw error:
 

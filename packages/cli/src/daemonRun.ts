@@ -720,7 +720,10 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
   //     exactly as a synchronous startup failure always did.
   void daemon.start().catch((err: unknown) => {
     if (err instanceof ControlPlaneRejectionError) {
-      logger.error({ err }, 'not connected to a control plane; running local-only');
+      // With no relay this is the plain local-only install, not a fault to report.
+      if (relayUrl !== undefined) {
+        logger.error({ err }, 'control plane refused this daemon; running local-only');
+      }
       return;
     }
     logger.error({ err }, 'daemon failed to start');

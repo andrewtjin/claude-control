@@ -782,10 +782,7 @@ export function buildProgram(): Command {
       'run the daemon and restart it automatically if it crashes (a clean exit ends supervision)',
     )
     .option('--pair <code>', 'pairing code from Discord /pair (adopts a new identity)')
-    .option(
-      '--relay <url>',
-      'control-plane WebSocket url (default CCTL_RELAY_URL or ws://127.0.0.1:8765)',
-    )
+    .option('--relay <url>', 'forwarded to `daemon run` - see its help')
     .option('--auto-switch', 'forwarded to `daemon run` - see its help')
     .option('--no-auto-switch', 'forwarded to `daemon run` - see its help')
     .option('--greedy', 'forwarded to `daemon run` - see its help')
@@ -1037,7 +1034,7 @@ export function buildProgram(): Command {
       const result = await attemptPair(code, relayUrl);
       if (result.ok) {
         process.stdout.write(
-          'Paired. Start the daemon to connect: `cctl daemon install` (or `cctl setup`).\n',
+          'Paired. The daemon connects on its next start: `cctl daemon restart` (or `cctl setup` if it is not set up yet).\n',
         );
         return;
       }

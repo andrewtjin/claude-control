@@ -4,7 +4,7 @@
 
 Each **user** runs a **daemon** on their own machine. The daemon owns that user's 3–5
 Claude accounts: their encrypted credentials, the switch engine, usage polling, live
-sessions, and a loopback hook receiver. A single **control-plane bot** (one shared
+sessions, and a loopback hook receiver. A **control-plane bot** that you host (one
 Discord app) is the phone-facing surface. The bot holds **no credentials** and
 **persists no session content** — it stores only which Discord user is bound to which
 daemon, plus a hash of each daemon's token, and it routes messages strictly by Discord
@@ -74,8 +74,8 @@ The rule **"`control-plane-bot` imports only `shared-protocol`"** is what makes
   usage percentages, the burn-down plan, session output and summaries, the prompts you
   send, control commands, and permission prompts/decisions — the last of which carry the
   literal tool input, so a shell command's text, a file path, and the contents of a
-  Write/Edit all transit in cleartext. **Never an OAuth token.** On the shared default relay
-  that operator is us; self-host (`docs/SELF_HOST.md`) to keep that content on
+  Write/Edit all transit in cleartext. **Never an OAuth token.** The operator is whoever
+  runs the bot, which is you (`docs/SELF_HOST.md`), so that content stays on
   infrastructure you control.
 - **ACL is enforced twice.** The bot routes every interaction by
   `interaction.user.id`; the daemon re-validates on ingress. A user literally cannot

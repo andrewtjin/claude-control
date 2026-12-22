@@ -265,7 +265,8 @@ function makeDeps(io: WizardIo, overrides: Partial<SetupDeps> = {}): SetupDeps {
     autostartState: () => Promise.resolve('unregistered'),
     autostartNoun: 'logon task',
     installAutostart: () => Promise.resolve({ task: 'created', started: true }),
-    verifyDaemon: () => Promise.resolve(true),
+    // Not running until the wizard's last step starts it.
+    verifyDaemon: (options) => Promise.resolve(options?.wait !== false),
   };
   return { ...base, ...overrides };
 }
@@ -294,6 +295,20 @@ describe('runSetup', () => {
     expect(text()).toContain('Already set up.');
     expect(text()).toContain('cctl setup --reconfigure');
     expect(text()).not.toContain('[1/7]');
+  });
+
+  it('reads as local-only on re-entry when no relay is configured, even with a stored pairing', async () => {
+    const { io, text } = makeIo();
+    await runSetup(
+      makeDeps(io, {
+        relayUrl: undefined,
+        listAccounts: () => Promise.resolve([account('work')]),
+        hooksInstalled: () => Promise.resolve(true),
+        autostartState: () => Promise.resolve('registered'),
+        isPaired: () => Promise.resolve(true),
+      }),
+    );
+    expect(text()).toContain('autostart on, local-only.');
   });
 
   it('--reconfigure walks the full wizard even when complete', async () => {
@@ -432,6 +447,19 @@ describe('runSetup', () => {
     expect(out).toContain('Setup complete.');
     // Hooks are deferred to daemon start, not written by the wizard.
     expect(out).toContain('when the daemon starts');
+    // The daemon started after the pairing, so it connects on its own.
+    expect(out).toContain('reach your phone');
+    expect(out).not.toContain('cctl daemon restart');
+  });
+
+  it('says to restart a daemon that was already running when it paired', async () => {
+    const { io, text } = makeIo(['', 'n', 'abcd12']);
+    await runSetup(makeDeps(io, { verifyDaemon: () => Promise.resolve(true) }));
+    const out = text();
+    expect(out).toContain('Paired.');
+    expect(out).toContain('cctl daemon restart');
+    // Nothing reaches the phone until that restart, so the wizard must not promise it.
+    expect(out).not.toContain('reach your phone');
   });
 
   it('pauses (does not exit) until a login appears, then captures', async () => {

@@ -205,9 +205,10 @@ writes are a polish backlog item.
 ### 9. Fresh-machine install ⏳ OPEN
 
 **Claim to verify:** on a fresh Windows profile (or fresh VM) with only Node ≥ 22.13
-present, `npm i -g @andrewtjin/cctl` followed by `cctl setup` reaches a paired,
-autostarted daemon with a working phone `/usage` in **≤ 10 minutes**, without opening
-any doc (README's quick start is the whole prompt).
+present, `npm i -g @andrewtjin/cctl` followed by `cctl setup` reaches an
+autostarted daemon with a working `cctl usage` in **≤ 10 minutes**, without opening
+any doc (README's quick start is the whole prompt). With a relay saved first (`cctl settings
+set relay <url>`), the same run also pairs and gives a working phone `/usage`.
 **Verify:** time the run start-to-finish; confirm every wizard step in
 `docs/SETUP.md` matches what actually prints; confirm no step required reading a doc
 to get unstuck.
@@ -229,9 +230,8 @@ succeeded; confirm `/usage` on the phone reflects a fresh poll.
 real VPS with a real hostname brings up a working bot behind Caddy's automatic TLS,
 and a daemon pointed at `wss://<hostname>` pairs and round-trips.
 **Verify:** deploy per `docs/SELF_HOST.md`; confirm `GET https://<hostname>/health`
-returns 200; run `cctl setup --relay wss://<hostname>` (or `cctl pair --relay
-wss://<hostname>`) end-to-end from a separate machine; confirm `/usage` and `/switch`
-work over the VPS relay the same as gate 4 did over the shared one.
+returns 200; run `cctl settings set relay wss://<hostname>` and then `cctl setup`
+end-to-end from a separate machine; confirm `/usage` and `/switch` work over the VPS relay.
 **Result:** not yet run.
 
 ### 12. Linux file-key vault ✅ CLOSED 2026-07-22

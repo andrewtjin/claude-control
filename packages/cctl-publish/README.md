@@ -21,9 +21,13 @@ WSL too — a macOS LaunchAgent, or a Linux systemd user unit; see `docs/PLATFOR
 ### Phone control (optional)
 
 Approvals, questions, and notifications reach your phone through a Discord bot that
-you run yourself. Deploy it (see `docs/SELF_HOST.md` in the repository), run
-`cctl settings set relay wss://<your hostname>`, then `cctl setup --reconfigure` and
-enter the code that `/pair` gives you in Discord.
+you run yourself. Deploy it (see `docs/SELF_HOST.md` in the repository), then:
+
+```bash
+cctl settings set relay wss://<your hostname>
+cctl pair               # enter the code that /pair gives you in Discord
+cctl daemon restart     # the daemon connects when it starts
+```
 
 ## What it does
 

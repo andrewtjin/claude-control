@@ -37,7 +37,7 @@ choice — most notably, whether to run a relay at all, and whom to let pair aga
 | Actor                       | Trusted to                                                                                           | Explicitly NOT able to                                                                      |
 | --------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | **Daemon** (user's machine) | Hold vault tokens, run sessions, decrypt credentials                                                 | —                                                                                           |
-| **Relay/bot** (shared host) | Route by Discord user id, store bindings, token **hashes** and each user's own session-thread choice | Read any OAuth token; import credential code (structural — see `dependencyClosure.test.ts`) |
+| **Relay/bot** (self-hosted) | Route by Discord user id, store bindings, token **hashes** and each user's own session-thread choice | Read any OAuth token; import credential code (structural — see `dependencyClosure.test.ts`) |
 | **Discord**                 | Authenticate the human, deliver messages                                                             | Reach a daemon it isn't bound to                                                            |
 | **Caddy** (edge)            | Terminate TLS for the relay hostname                                                                 | See the Discord bot token (least-privilege env)                                             |
 
@@ -158,7 +158,7 @@ _Mitigations / notes:_
 
 The bot holds no OAuth tokens and cannot decrypt them, so a compromised bot host **cannot** steal
 account credentials. It can, however: (a) deliver forged commands to daemons (the same RCE lever as
-risk 2 above), and (b) observe in-transit cleartext (below). Self-hosting moves this trust onto infrastructure
+risk 2 above), and (b) observe in-transit cleartext (below). The bot host is yours, so this trust stays on infrastructure
 you own.
 
 ### 4. In-transit visibility

@@ -347,7 +347,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
   const alreadyComplete =
     initialAccounts.length > 0 && initialHooks && initialAutostart !== 'unregistered';
   if (alreadyComplete && !options.reconfigure) {
-    const paired = await deps.isPaired();
+    const paired = deps.relayUrl !== undefined && (await deps.isPaired());
     const autostartNote =
       initialAutostart === 'registered' ? 'autostart on' : 'no autostart on this platform';
     io.write(
@@ -360,7 +360,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
     return 'already-set-up';
   }
 
-  io.write(`${p.bold('cctl setup')} — one-time setup for control from Discord.\n`);
+  io.write(`${p.bold('cctl setup')} — one-time setup: accounts, hooks, and the daemon.\n`);
   io.write('Every step is safe to re-run; you can stop with Ctrl+C and resume later.\n');
 
   // ---- [1/7] environment ----
@@ -481,7 +481,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
     io.write(
       p.dim(
         'Discord control needs a bot you run yourself (see docs/SELF_HOST.md). Once it is up: ' +
-          '`cctl settings set relay <url>`, then `cctl setup --reconfigure`.\n',
+          '`cctl settings set relay <url>`, `cctl pair`, then `cctl daemon restart`.\n',
       ),
     );
   } else {
@@ -501,6 +501,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
   // ---- [7/8] pairing ----
   step(7, 'Pair with Discord');
   let paired = await deps.isPaired();
+  let daemonPredatesPairing = false;
   if (relayUrl === undefined) {
     io.write(p.dim('Skipped: there is no relay to pair with.\n'));
   } else if (paired) {
@@ -529,6 +530,8 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
       if (result.ok) {
         io.write(`${p.green('Paired.')} This machine is now bound to the bot.\n`);
         paired = true;
+        // A running daemon read its pairing at start and stays local-only until restarted.
+        daemonPredatesPairing = await deps.verifyDaemon({ wait: false });
         break;
       }
       // Actionable, reason-specific guidance; the loop lets the user retry or skip.
@@ -608,6 +611,14 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
     );
   }
 
+  if (daemonPredatesPairing) {
+    io.write(
+      p.yellow(
+        'It was running before you paired, so it connects after a restart: `cctl daemon restart`.\n',
+      ),
+    );
+  }
+
   // ---- success summary ----
   const finalHooks = await deps.hooksInstalled();
   const finalAutostart = await deps.autostartState();
@@ -624,7 +635,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
         paired,
       },
       p,
-      { firstPollNote: true },
+      { firstPollNote: !daemonPredatesPairing },
     ) + '\n',
   );
   io.write(
