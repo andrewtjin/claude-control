@@ -3,9 +3,9 @@
 This document states what `claude-control` defends against, and — just as important — the
 boundaries it does **not** defend across **by design**. The items in "Residual risks by design"
 are not bugs; they are inherent consequences of the shape described in
-[`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) (a local daemon that connects outbound to a hosted
+[`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) (a local daemon that connects outbound to a
 relay which can send it commands). They are written down so an operator can make an informed
-choice — most notably, whether to trust the shared relay or self-host their own
+choice — most notably, whether to run a relay at all, and whom to let pair against it
 ([`docs/SELF_HOST.md`](./SELF_HOST.md)).
 
 ## Assets, ranked
@@ -138,20 +138,20 @@ wrong guess delivers one operator's instruction into a different repo.
 
 ### 2. Relay domain / DNS / TLS takeover → remote code execution on daemons
 
-Daemons trust the relay identified by DNS and the public web PKI (`wss://cctl.andrewtjin.com` by
-default). An attacker who takes over the hostname's DNS, or who mis-issues/obtains a certificate
+Daemons trust the relay they are configured with, identified by DNS and the public web PKI. An
+attacker who takes over the hostname's DNS, or who mis-issues/obtains a certificate
 for it, can impersonate the relay. Because the daemon **executes commands the relay relays**
 (`session.spawn`), a successful relay impersonation is a path to running code on every connected
-daemon. This is inherent to "outbound connection to a hosted control plane that can issue commands."
+daemon. This is inherent to "outbound connection to a remote control plane that can issue commands."
 
 _Mitigations / notes:_
 
-- **Self-host** the relay and point the CLI at your own hostname (`docs/SELF_HOST.md`) to make the
-  trust anchor one you control end-to-end.
+- The relay is one you **self-host** (`docs/SELF_HOST.md`), so the trust anchor is a hostname you
+  control end-to-end. A daemon with no relay configured dials nothing and has no exposure here.
 - The relay still cannot read vault tokens even if impersonated — but it can _command_ the daemon,
   which is the more powerful lever here.
-- The default relay is protected by ordinary web-PKI hygiene (CAA records, registrar/DNS account
-  security). There is currently **no** certificate/key pinning beyond the public CA system; adding
+- Your relay's hostname is protected only by ordinary web-PKI hygiene (CAA records, registrar/DNS
+  account security), which is yours to keep. There is currently **no** certificate/key pinning beyond the public CA system; adding
   it is a candidate future hardening, not a shipped control.
 
 ### 3. Bot-host compromise

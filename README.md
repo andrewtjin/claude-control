@@ -8,36 +8,37 @@ soonest, hops accounts the moment the active one runs low, and keeps your phone
 link alive across the hop.
 
 Each person runs a **local daemon** on their own machine that manages 3–5 of their
-own accounts. A single **shared Discord bot** acts as a credential-free control
-plane: it holds no tokens and routes every interaction strictly by Discord user. Your
-credentials never leave your machine. The bot does relay the session content your phone
-cards are built from — commands, tool output, and the prompts you send — so if you'd
-rather no shared operator see that, self-host it (see `docs/SELF_HOST.md`).
+own accounts. Phone control is optional: a **Discord bot you run yourself** (see
+`docs/SELF_HOST.md`) acts as a credential-free control plane. It holds no tokens and
+routes every interaction strictly by Discord user, so your credentials never leave your
+machine. The bot does relay the session content your phone cards are built from
+(commands, tool output, and the prompts you send), which is why it lives on a box you
+control.
 
 ## Quick start
-
-### Bot setup
-
-First, [add the cctl bot to your Discord server](https://discord.com/oauth2/authorize?client_id=1527387188772208790&permissions=395137109056&scope=bot+applications.commands) or [add it to just your account](https://discord.com/oauth2/authorize?client_id=1527387188772208790&integration_type=1&scope=applications.commands)
-and DM it. Either way is where `/pair` runs and where approvals, questions, and usage
-cards reach you.
-
-- For non-bot setups, see [Local-only](#local-only-no-discord) below.
-
-### Daemon setup
-
-Next, run:
 
 ```
 npm i -g @andrewtjin/cctl
 cctl setup
 ```
 
-That's it. `cctl setup` will walk you through accounts, hooks, Discord pairing, and
-autostart. See `docs/SETUP.md` for the full walkthrough.
+That's it. `cctl setup` will walk you through accounts, hooks, and autostart. See
+`docs/SETUP.md` for the full walkthrough.
 
 If `cctl` isn't found after install, your npm global bin directory isn't on `PATH`;
 run `npm prefix -g` and add the printed path (or its `bin` subfolder) to `PATH`.
+
+### Phone control (optional)
+
+Approvals, questions, and usage cards reach your phone through a Discord bot that you
+run yourself:
+
+1. Deploy the bot on a small VPS: see `docs/SELF_HOST.md`.
+2. Point this machine at it: `cctl settings set relay wss://<your hostname>`.
+3. Run `cctl setup --reconfigure` and enter the code that `/pair` gives you in Discord.
+
+Without it everything else works from your terminal; see
+[Local-only](#local-only-no-discord) below.
 
 ## What it does
 
@@ -90,11 +91,11 @@ run `npm prefix -g` and add the printed path (or its `bin` subfolder) to `PATH`.
 
 ## Local-only (no Discord)
 
-Just want the daemon, with everything in your terminal? Skip the pairing step in
-`cctl setup` (type `s`) and nothing else changes: `cctl usage` and `cctl timeline`
-show every limit and which account to burn, `cctl switch` hops accounts manually,
-and `cctl daemon run` gives you the same before-the-wall automatic switching by
-default — no Discord anywhere. Pair later anytime with `cctl setup --reconfigure`.
+This is what a fresh install gives you, with everything in your terminal: `cctl usage`
+and `cctl timeline` show every limit and which account to burn, `cctl switch` hops
+accounts manually, and `cctl daemon run` gives you the same before-the-wall automatic
+switching by default. No Discord anywhere, and the daemon dials nothing. Add phone
+control later with the steps under [Phone control](#phone-control-optional).
 
 ## Platform
 

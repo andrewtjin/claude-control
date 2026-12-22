@@ -227,8 +227,7 @@ succeeded; confirm `/usage` on the phone reflects a fresh poll.
 
 **Claim to verify:** `docker compose up` from `deploy/` (per `docs/SELF_HOST.md`) on a
 real VPS with a real hostname brings up a working bot behind Caddy's automatic TLS,
-and a daemon pointed at `wss://<hostname>` pairs and round-trips exactly like the
-shared bot.
+and a daemon pointed at `wss://<hostname>` pairs and round-trips.
 **Verify:** deploy per `docs/SELF_HOST.md`; confirm `GET https://<hostname>/health`
 returns 200; run `cctl setup --relay wss://<hostname>` (or `cctl pair --relay
 wss://<hostname>`) end-to-end from a separate machine; confirm `/usage` and `/switch`
@@ -375,7 +374,7 @@ field names `mapExchangeResponse` reads are still assumptions.
 - **A failed paste changes nothing.** Paste garbage, and a code with a doctored state segment;
   confirm each prints one actionable line and leaves the account's bundle and quarantine flag
   exactly as they were (in particular: a healthy account is never newly quarantined).
-- **Then the phone loop**, against a local bot + local daemon (never the shared relay): `/reauth
+- **Then the phone loop**, against a local bot + local daemon (never a relay other people use): `/reauth
 <label>` → link card → log in on the phone → **Paste code** → success card. Confirm the daemon's
   log records the account and expiry but **never** the URL, the pasted code, the verifier, or a
   token. Re-submit the same modal and confirm the second attempt answers "no re-auth in progress"

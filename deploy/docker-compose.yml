@@ -1,5 +1,5 @@
 # Self-host path for the control-plane bot: `docker compose up` from this directory is the
-# complete deploy. Also the reference for the shared/hosted bot — same file either way.
+# complete deploy.
 #
 # Two services: `bot` (the daemon-facing relay + Discord gateway) and `caddy` (reverse proxy
 # in front of it, terminating automatic TLS for the hostname in .env). Copy .env.example to

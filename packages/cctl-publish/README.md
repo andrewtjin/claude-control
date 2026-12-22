@@ -8,29 +8,22 @@ keeps your phone link alive across the hop.
 
 ## Quick start
 
-### Bot setup
-
-First, [add the cctl bot to a Discord server you're in](https://discord.com/oauth2/authorize?client_id=1527387188772208790&permissions=395137109056&scope=bot+applications.commands).
-With no server at all, [add it to just your account](https://discord.com/oauth2/authorize?client_id=1527387188772208790&integration_type=1&scope=applications.commands)
-and DM it. Either way is where `/pair` mints your pairing code and where
-notifications reach you.
-
-- For non-bot setups, see [Local-only](#local-only-no-discord) below.
-
-### Daemon setup
-
-Next, run:
-
 ```bash
 npm i -g @andrewtjin/cctl
 cctl setup
 ```
 
 `cctl setup` runs a guided first-run wizard: it checks your environment, captures
-your current Claude login, installs the usage-tracking hooks, pairs this machine
-with the shared Discord bot, and registers a logon task so the daemon starts
-automatically (a Windows logon task — registered from inside WSL too — a macOS
-LaunchAgent, or a Linux systemd user unit; see `docs/PLATFORM.md`).
+your current Claude login, installs the usage-tracking hooks, and registers a logon
+task so the daemon starts automatically (a Windows logon task — registered from inside
+WSL too — a macOS LaunchAgent, or a Linux systemd user unit; see `docs/PLATFORM.md`).
+
+### Phone control (optional)
+
+Approvals, questions, and notifications reach your phone through a Discord bot that
+you run yourself. Deploy it (see `docs/SELF_HOST.md` in the repository), run
+`cctl settings set relay wss://<your hostname>`, then `cctl setup --reconfigure` and
+enter the code that `/pair` gives you in Discord.
 
 ## What it does
 
@@ -47,15 +40,14 @@ LaunchAgent, or a Linux systemd user unit; see `docs/PLATFORM.md`).
   free-text "Other…" included. Your answers land back in the running session.
 
 Your credentials never leave your machine: the daemon holds them locally, and the
-shared bot is a credential-free control plane that persists no session content. It
-does relay the commands, tool output, and prompts your phone cards are built from,
-so if you'd rather no shared operator see that, self-host it.
+bot is a credential-free control plane that persists no session content. It does
+relay the commands, tool output, and prompts your phone cards are built from, which
+is why you run it on a box you control.
 
 ## Local-only (no Discord)
 
-Discord is optional. Skip pairing in the wizard and everything works from the CLI
-alone (usage, burn advice, manual and automatic switching). Pair later with
-`cctl setup --reconfigure`.
+Discord is optional, and off until you set a relay: everything works from the CLI
+alone (usage, burn advice, manual and automatic switching).
 
 ## Platform
 

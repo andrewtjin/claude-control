@@ -122,21 +122,24 @@ next turn boundary. `cctl channel status` and `cctl doctor` both report the curr
 ### [6/8] Relay
 
 Prints the effective relay URL (flag → `CCTL_RELAY_URL` env → `relayUrl` in
-`config.json` → built-in default) and
-probes its `/health` endpoint. An unreachable relay does not stop setup — it's a
-warning that pairing below may fail, with the same actionable detail `cctl doctor`
-would show.
+`config.json`) and probes its `/health` endpoint. An unreachable relay does not stop
+setup — it's a warning that pairing below may fail, with the same actionable detail
+`cctl doctor` would show.
+
+With no relay configured, which is how a fresh install starts, this step says the setup
+is local-only and how to add Discord later (`docs/SELF_HOST.md`, then `cctl settings set
+relay <url>` and `cctl setup --reconfigure`). Nothing is probed.
 
 ### [7/8] Pair with Discord
 
+With no relay configured: skipped, since there is nothing to pair with.
+
 If already paired: informational only, with the re-pair command for later.
 
-Otherwise, the invite/instructions come **before** the code prompt:
+Otherwise, the instructions come **before** the code prompt:
 
 ```
 In your Discord server (or a DM with the bot), run `/pair` to get a one-time code.
-No server with the bot yet? Add it first: <bot invite URL>
-Or add it to just your account (no server needed) and DM it: <user-install URL>
 Enter it below, or type s to skip and set up local-only.
 Pairing code (or `s` to skip):
 ```

@@ -1341,7 +1341,7 @@ cctl pair <code> --relay <url>
 Pairing codes are case-insensitive and tolerate stray whitespace/dashes (`AB-CD 12` and
 `abcd12` pair identically). `cctl pair` only adopts and persists the daemon identity —
 start (or restart) the daemon afterward to actually connect (`cctl daemon install` or
-`cctl setup`).
+`cctl setup`). It needs a relay: with none configured it stops and says how to set one.
 
 Failure is reason-specific, never a raw error:
 
@@ -1354,7 +1354,7 @@ Failure is reason-specific, never a raw error:
 ## Remote control
 
 ```
-cctl run   # (needs the running daemon + hosted bot) start a remote session
+cctl run   # (needs the running daemon + a paired bot) start a remote session
 ```
 
 Until the daemon is connected to the bot, `cctl run` fails with a pointer to
@@ -1364,9 +1364,10 @@ Until the daemon is connected to the bot, `cctl run` fails with a pointer to
 
 Every daemon knob resolves the same way, highest precedence first: a `cctl daemon run`
 flag → the env var → `config.json` → the built-in default. `cctl settings` shows the
-effective value and which layer produced it. The relay is the same chain:
-`--relay <url>` flag → `CCTL_RELAY_URL` env var → `relayUrl` in `config.json` → the
-built-in default.
+effective value and which layer produced it. The relay is the same chain without the
+last step: `--relay <url>` flag → `CCTL_RELAY_URL` env var → `relayUrl` in `config.json`.
+It has no built-in default: with none set the daemon runs local-only and dials nothing
+(see `docs/SELF_HOST.md`).
 
 `config.json` lives beside the vault (the same directory as `daemon.db`; run
 `cctl settings` to see the resolved path) and is the option that survives a reboot

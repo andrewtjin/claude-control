@@ -1,10 +1,10 @@
 # Self-hosting the control-plane bot
 
-The shared bot is one deploy of the same thing you can run yourself: `docker compose
-up` from `deploy/` is the whole story, on your own VPS with your own Discord app. The
-bot is credential-free by construction (it can only import `shared-protocol` — see
-`docs/ARCHITECTURE.md`), so self-hosting changes nothing about the trust model, only
-who operates the box.
+Discord control runs through a bot you deploy yourself; there is no hosted one. `docker
+compose up` from `deploy/` is the whole story, on your own VPS with your own Discord app.
+The bot is credential-free by construction (it can only import `shared-protocol` — see
+`docs/ARCHITECTURE.md`): it never holds a Claude token, and only relays what your phone
+cards are built from.
 
 ## What you need
 
@@ -118,15 +118,36 @@ Routing is per **user**, not per server: session output arrives from your daemon
 relay socket and carries no guild, so the bot cannot infer "this belongs to server X". Adding
 the bot to a second server changes nothing on its own; name the channel you want.
 
-Point your own `cctl daemon run --relay wss://<RELAY_HOSTNAME>` at your hostname once
-it's up. For a self-host you want to keep, prefer `relayUrl` in `config.json` beside
-the vault — unlike a flag it survives autostart and reboots, and unlike a baked-in
-default it needs no rebuild:
+## Add the bot and connect your machine
 
-```json
-{ "relayUrl": "wss://<RELAY_HOSTNAME>" }
+Add your bot to a Discord server you are in, with your application's id (Developer Portal →
+General Information → Application ID) in place of `<APP_ID>`:
+
+```
+https://discord.com/oauth2/authorize?client_id=<APP_ID>&permissions=395137109056&scope=bot+applications.commands
 ```
 
+`applications.commands` is what makes `/pair` appear. The permissions cover message, embed
+and file delivery, private threads, and the reaction that marks a relayed thread message as
+delivered. A grant is fixed when the bot is added: if a later version needs one more
+permission, add the bot again through the link.
+
+With no server at all, add it to just your account and DM it, if your application allows
+user installs (Developer Portal → Installation). Private threads still need a server:
+
+```
+https://discord.com/oauth2/authorize?client_id=<APP_ID>&integration_type=1&scope=applications.commands
+```
+
+Then, on each machine that runs cctl, save the relay and pair:
+
+```
+cctl settings set relay wss://<RELAY_HOSTNAME>
+cctl setup --reconfigure     # enter the code from /pair
+```
+
+`cctl settings set relay` writes `relayUrl` to `config.json` beside the vault, so it
+survives autostart and reboots; `--relay` and `CCTL_RELAY_URL` override it for one run.
 See `docs/CLI.md`'s relay precedence for the full order.
 
 ## State and backup
