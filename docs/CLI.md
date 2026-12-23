@@ -24,7 +24,7 @@ full step-by-step walkthrough, every prompt, and every unhappy path.
 ## Accounts
 
 ```
-cctl accounts list                 # list stored accounts (active marked with *)
+cctl accounts list                 # list stored accounts and their organizations (active marked with *)
 cctl accounts add <label>          # capture the currently logged-in account
 cctl accounts add <label> --fresh  # log in as a NEW account in a throwaway window,
                                     # without touching the live login

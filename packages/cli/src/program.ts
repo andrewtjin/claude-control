@@ -148,6 +148,7 @@ import {
 import {
   buildFolderCommands,
   renderFolderRulesAppendix,
+  organizationNames,
   renderReservedAppendix,
 } from './folderCommands.js';
 import {
@@ -1786,8 +1787,9 @@ function buildAccountCommands(program: Command): void {
       await engine.backfillAccountMetadata();
       const [list, activeId] = await Promise.all([engine.listAccounts(), engine.getActiveId()]);
       const palette = detectPalette();
+      const orgs = await organizationNames(engine, list);
       process.stdout.write(
-        renderAccountsTable(list, activeId, palette) +
+        renderAccountsTable(list, activeId, palette, Date.now(), orgs) +
           (await renderReservedAppendix(engine, palette)) +
           '\n',
       );
