@@ -1,8 +1,8 @@
 # `cctl setup` walkthrough
 
 `cctl setup` is the guided first-run wizard: one command from a fresh install to an
-autostarting daemon, paired with your Discord bot when a relay is configured. This page walks every step as it actually runs, including
-every unhappy path.
+autostarting daemon, paired with your Discord bot when a relay is configured. This page
+walks every step as it actually runs, including every unhappy path.
 
 ## Before you start
 

@@ -13,6 +13,7 @@ import type { StoredAccount } from '@claude-control/switch-engine';
 import { renderDoctor, summarize, type DoctorCheck, type RelayProbe } from './doctor.js';
 import { PLAIN_PALETTE, sanitizeForTerminal, type Palette } from './ansi.js';
 import { MANUAL_START_HINT, type AutostartResult, type AutostartState } from './autostart.js';
+import { SELF_HOST_GUIDE } from '@claude-control/daemon';
 
 // ---------------------------------------------------------------------------
 // The wizard's IO surface
@@ -266,7 +267,7 @@ export function renderSetupSummary(
 
   const pairingLine =
     s.relayUrl === undefined
-      ? warn('discord: local-only (no relay configured; to add Discord see docs/SELF_HOST.md)')
+      ? warn(`discord: local-only (no relay configured; to add Discord see ${SELF_HOST_GUIDE})`)
       : s.paired
         ? ok('discord: paired')
         : warn('discord: local-only (not paired) — pair later: cctl setup --reconfigure');
@@ -480,7 +481,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
     );
     io.write(
       p.dim(
-        'Discord control needs a bot you run yourself (see docs/SELF_HOST.md). Once it is up: ' +
+        `Discord control needs a bot you run yourself (see ${SELF_HOST_GUIDE}). Once it is up: ` +
           '`cctl settings set relay <url>`, `cctl pair`, then `cctl daemon restart`.\n',
       ),
     );

@@ -75,7 +75,7 @@ The rule **"`control-plane-bot` imports only `shared-protocol`"** is what makes
   send, control commands, and permission prompts/decisions — the last of which carry the
   literal tool input, so a shell command's text, a file path, and the contents of a
   Write/Edit all transit in cleartext. **Never an OAuth token.** The operator is whoever
-  runs the bot, which is you (`docs/SELF_HOST.md`), so that content stays on
+  runs the bot you pair with (`docs/SELF_HOST.md`): run it yourself to keep that content on
   infrastructure you control.
 - **ACL is enforced twice.** The bot routes every interaction by
   `interaction.user.id`; the daemon re-validates on ingress. A user literally cannot

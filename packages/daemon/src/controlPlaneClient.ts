@@ -118,9 +118,12 @@ const NOT_PAIRED_MESSAGE =
   'this daemon is not paired (no stored identity) - get a pairing code from the bot with ' +
   '/pair in Discord, then run `cctl pair <code>` and `cctl daemon restart`';
 
+export const SELF_HOST_GUIDE =
+  'https://github.com/andrewtjin/claude-control/blob/main/docs/SELF_HOST.md';
+
 export const NO_RELAY_MESSAGE =
   'no relay is configured, so Discord control is off - to use it, run your own bot ' +
-  '(see docs/SELF_HOST.md) and save its address with `cctl settings set relay <url>`';
+  `(see ${SELF_HOST_GUIDE}) and save its address with \`cctl settings set relay <url>\``;
 
 /** A control-plane rejection with NO retry path: not paired, a refused pairing code, or a
  *  hello rejection (revoked token / unsupported protocol). Typed so a composition root can
@@ -419,6 +422,8 @@ export class ControlPlaneClient {
     const identity: DaemonIdentity = { daemonId, daemonToken };
     await this.opts.identityStore.save(identity);
     this.identity = identity;
+    // Rows queued under the previous pairing were meant for its relay, not this one.
+    this.opts.store.trimOutboxOldest(0);
     // Pairing is one-shot: the bot closes this socket after pair.result (see relay.ts). The
     // 'close' handler's normal reconnect path will pick up and send `hello` with the freshly
     // adopted identity — nothing further to do here.

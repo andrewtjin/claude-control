@@ -646,6 +646,24 @@ describe('ControlPlaneClient', () => {
       expect(titles()).toEqual([]);
     });
 
+    it('a new pairing drops what was queued for the previous one instead of delivering it', async () => {
+      store.enqueueOutbox(encode(stamp(note('for-the-old-relay'))), 1);
+      client = new ControlPlaneClient({
+        url: relay.url(),
+        identityStore: memoryIdentityStore({ daemonId: 'from-another-relay', daemonToken: 't' }),
+        store,
+        hostLabel: 'h',
+        pairingCode: 'code-1',
+        reconnectBaseMs: 10,
+      });
+      await client.connect();
+      client.send(note('after-pairing'));
+      await waitFor(() => relay.received.some((e) => e.type === 'hook.notification'));
+      expect(
+        relay.received.flatMap((e) => (e.type === 'hook.notification' ? [e.payload.title] : [])),
+      ).toEqual(['after-pairing']);
+    });
+
     it('a terminally rejected hello stops queueing and keeps rows already queued', async () => {
       const badRelay = new FakeRelay({ rejectHello: true });
       await badRelay.listen();

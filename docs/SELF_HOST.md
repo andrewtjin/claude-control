@@ -20,7 +20,7 @@ cards are built from.
 ## Deploy
 
 ```bash
-git clone <this repo> && cd claude-control/deploy
+git clone https://github.com/andrewtjin/claude-control.git && cd claude-control/deploy
 cp .env.example .env
 # edit .env: DISCORD_BOT_TOKEN=..., RELAY_HOSTNAME=relay.yourdomain.example
 docker compose up -d
@@ -139,7 +139,7 @@ user installs (Developer Portal → Installation). Private threads still need a 
 https://discord.com/oauth2/authorize?client_id=<APP_ID>&integration_type=1&scope=applications.commands
 ```
 
-Then, on each machine that runs cctl, save the relay, pair, and restart the daemon, which
+Then, on the machine that runs cctl, save the relay, pair, and restart the daemon, which
 reads both when it starts:
 
 ```
@@ -150,6 +150,9 @@ cctl daemon restart
 
 On a machine that has never run `cctl setup`, save the relay and run `cctl setup` instead: it
 pairs first and starts the daemon afterwards.
+
+A Discord user is bound to one machine at a time: pairing a second machine from the same
+Discord account disconnects the first.
 
 `cctl settings set relay` writes `relayUrl` to `config.json` beside the vault, so it
 survives autostart and reboots; `--relay` and `CCTL_RELAY_URL` override it for one run.
@@ -220,5 +223,4 @@ docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 `packages/control-plane-bot` may import only `@claude-control/shared-protocol` — a
 structural rule, not a promise, enforced by a test that walks the real workspace
 `package.json` files and fails if `@claude-control/switch-engine` (the package that
-touches vault/credential code) ever ends up in the bot's dependency graph, self-hosted
-or shared alike.
+touches vault/credential code) ever ends up in the bot's dependency graph.

@@ -252,6 +252,7 @@ export {
   ControlPlaneClient,
   ControlPlaneRejectionError,
   NO_RELAY_MESSAGE,
+  SELF_HOST_GUIDE,
   type ConnectionState,
   type ControlPlaneClientOptions,
   type ControlPlaneHandlers,

@@ -13,7 +13,7 @@ import type {
   TokenTotals,
 } from '@claude-control/shared-protocol';
 import type { HeartbeatReading, SessionAccountUse, SessionMeta } from '@claude-control/daemon';
-import { localDayKey, totalTokens } from '@claude-control/daemon';
+import { SELF_HOST_GUIDE, localDayKey, totalTokens } from '@claude-control/daemon';
 import {
   billingLabel,
   computeOutlook,
@@ -398,7 +398,7 @@ export function renderDaemonStatus(
     heartbeatLine(view, palette),
     ...(view.relayUrl === undefined
       ? [
-          `${palette.yellow('[--]')} no relay configured: Discord control is off (see docs/SELF_HOST.md)`,
+          `${palette.yellow('[--]')} no relay configured: Discord control is off (see ${SELF_HOST_GUIDE})`,
         ]
       : [
           view.paired

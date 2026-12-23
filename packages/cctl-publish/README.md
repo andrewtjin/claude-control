@@ -21,7 +21,8 @@ WSL too — a macOS LaunchAgent, or a Linux systemd user unit; see `docs/PLATFOR
 ### Phone control (optional)
 
 Approvals, questions, and notifications reach your phone through a Discord bot that
-you run yourself. Deploy it (see `docs/SELF_HOST.md` in the repository), then:
+you run yourself. Deploy it (see the
+[self-host guide](https://github.com/andrewtjin/claude-control/blob/main/docs/SELF_HOST.md)), then:
 
 ```bash
 cctl settings set relay wss://<your hostname>
