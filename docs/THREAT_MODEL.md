@@ -149,7 +149,8 @@ _Mitigations / notes:_
 - The relay is one you **self-host** (`docs/SELF_HOST.md`), so the trust anchor is a hostname you
   control end-to-end. A daemon with no relay configured dials nothing and has no exposure here.
 - Versions up to 1.1.1 dial a built-in relay hostname whose service is retired, and a daemon trusts
-  whoever answers for the name it dials. Update them: later versions have no built-in relay.
+  whoever answers for the name it dials. Update them and restart the daemon (`cctl daemon restart`);
+  a daemon started before the update keeps dialing. Later versions have no built-in relay.
 - The relay still cannot read vault tokens even if impersonated — but it can _command_ the daemon,
   which is the more powerful lever here.
 - Your relay's hostname is protected only by ordinary web-PKI hygiene (CAA records, registrar/DNS
