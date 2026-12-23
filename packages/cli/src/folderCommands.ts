@@ -566,6 +566,7 @@ export function buildReservedViews(
   live: ReadonlyMap<SlotId, string | null>,
   nowMs: number = Date.now(),
   leases: readonly LeaseView[] = [],
+  orgs: ReadonlyMap<string, string> = new Map(),
 ): ReservedAccountView[] {
   return accounts
     .filter((a) => (a.ruleIds ?? []).length > 0)
@@ -575,6 +576,7 @@ export function buildReservedViews(
         id: a.id,
         label: a.label,
         email: a.emailAddress,
+        org: orgs.get(a.id),
         plan: planLabel(a),
         billing: billingLabel(a, nowMs),
         quarantined: a.quarantined,
@@ -596,6 +598,16 @@ export function buildReservedViews(
     });
 }
 
+export async function organizationNames(
+  engine: Pick<Engine, 'storedOrganizationName'>,
+  accounts: readonly { id: string }[],
+): Promise<Map<string, string>> {
+  const names = await Promise.all(
+    accounts.map(async ({ id }) => [id, await engine.storedOrganizationName(id)] as const),
+  );
+  return new Map(names.flatMap(([id, name]) => (name === undefined ? [] : [[id, name]])));
+}
+
 /** The reserved-accounts section appended to `cctl accounts list`, or '' when none is reserved. */
 export async function renderReservedAppendix(engine: Engine, palette: Palette): Promise<string> {
   const rules = await engine.listRules();
@@ -608,6 +620,10 @@ export async function renderReservedAppendix(engine: Engine, palette: Palette): 
     picture.live,
     Date.now(),
     leases,
+    await organizationNames(
+      engine,
+      picture.accounts.filter((a) => (a.ruleIds ?? []).length > 0),
+    ),
   );
   // An account only a parallel session holds is reserved to no folder: it gets a section of its own.
   const text = [

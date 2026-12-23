@@ -213,6 +213,7 @@ describe('renderReservedAccounts', () => {
           id: 'e-1',
           label: 'E',
           email: 'e@example.com',
+          org: 'Example Co',
           plan: '5x',
           billing: '~Oct 20 (est.)',
           quarantined: false,
@@ -223,6 +224,7 @@ describe('renderReservedAccounts', () => {
           id: 'b-1',
           label: 'B',
           email: undefined,
+          org: undefined,
           plan: '?',
           billing: 'unknown',
           quarantined: true,
@@ -233,13 +235,13 @@ describe('renderReservedAccounts', () => {
       PLAIN_PALETTE,
     );
     expect(out).toContain('Reserved to folder rules');
-    expect(out).toMatch(/EMAIL\s+PLAN\s+BILLING\s+STATUS\s+INCLUDED BY/);
+    expect(out).toMatch(/EMAIL\s+ORG\s+PLAN\s+BILLING\s+STATUS\s+INCLUDED BY/);
     const e = out.split('\n').find((l) => l.includes('e@example.com'))!;
     expect(e.startsWith('*')).toBe(true);
-    expect(e).toMatch(/e@example\.com\s+5x\s+~Oct 20 \(est\.\)\s+ok\s/);
+    expect(e).toMatch(/e@example\.com\s+Example Co\s+5x\s+~Oct 20 \(est\.\)\s+ok\s/);
     expect(e).toContain('C:\\repos\\research; C:\\repos\\labs');
     const b = out.split('\n').find((l) => l.includes('b-1'))!;
-    expect(b).toMatch(/ - +\? +unknown +quarantined /);
+    expect(b).toMatch(/ - +- +\? +unknown +quarantined /);
   });
 
   it('starts every cell of a column at the same offset as its header', () => {
@@ -249,6 +251,7 @@ describe('renderReservedAccounts', () => {
       id,
       label: id.toUpperCase(),
       email: `${id}@example.com`,
+      org: 'Example Co',
       plan,
       billing,
       quarantined: false,
@@ -257,7 +260,7 @@ describe('renderReservedAccounts', () => {
     });
     const out = renderReservedAccounts([row('e', '20x', 'trial->Nov 3'), row('f', '?', 'unknown')]);
     const [, header, ...rows] = out.split('\n');
-    for (const col of ['PLAN', 'BILLING', 'STATUS', 'INCLUDED BY', 'ID']) {
+    for (const col of ['ORG', 'PLAN', 'BILLING', 'STATUS', 'INCLUDED BY', 'ID']) {
       const at = header!.indexOf(col);
       for (const line of rows) {
         expect(line.slice(at - 2, at)).toBe('  ');
@@ -272,6 +275,7 @@ describe('renderReservedAccounts', () => {
         id: 'x',
         label: 'a\u001b[31m',
         email: 'e\u202e@x',
+        org: 'o\u001b[31m',
         plan: '?',
         billing: 'inv\u001b[2Joice',
         quarantined: false,

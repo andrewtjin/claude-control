@@ -113,13 +113,13 @@ describe('docs/CLI.md on folder rules', () => {
 
 describe('the organization docs', () => {
   it('quote the cost the shared-pool note states', () => {
-    const cost = 'roughly 10 to 20 times the input cost of an ordinary turn';
+    const cost = '10 to 20 times';
     const row = { quarantined: false, createdAtMs: 0, updatedAtMs: 0 };
     const seat = { ...row, id: 's', label: 'work', subscriptionType: 'team' };
     const other = { ...row, id: 'o', label: 'old', subscriptionType: 'pro' };
     const note = sharedPoolNote(seat, [seat, other]);
-    expect(note?.replace(/\s+/g, ' ')).toContain(cost);
-    expect(docText()).toContain(cost);
+    expect(note).toContain(cost);
+    expect(docText()).toContain(`roughly ${cost} the input cost of an ordinary turn`);
     expect(docText()).toContain('`cctl folder include <folder> <label>` keeps the account');
   });
 });

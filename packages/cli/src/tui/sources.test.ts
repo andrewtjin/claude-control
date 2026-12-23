@@ -115,9 +115,10 @@ describe('createTuiSources: each pane degrades on its own', () => {
       const { message } = await sources.addAccount('seat');
       expect(message).toMatch(/^Added seat \(/);
       expect(message).toContain(
-        ' note: "seat" is an organization seat in the shared pool. Auto-switch can move',
+        ' note: "seat" is an organization seat in the shared pool. Auto-switch between organizations',
       );
       expect(message).not.toContain('\n');
+      expect(message).not.toContain(String.fromCharCode(27));
     } finally {
       sources.close?.();
     }

@@ -394,6 +394,7 @@ export interface ReservedAccountView {
   id: string;
   label: string;
   email: string | undefined;
+  org: string | undefined;
   /** The PLAN cell, as the shared table renders it (`planLabel`). */
   plan: string;
   /** The BILLING cell, as the shared table renders it (`billingLabel`). */
@@ -422,6 +423,7 @@ export function renderReservedAccounts(
     live: r.live ? '*' : ' ',
     label: sanitizeForTerminal(r.label),
     email: sanitizeForTerminal(r.email ?? '-'),
+    org: sanitizeForTerminal(r.org ?? '-'),
     plan: sanitizeForTerminal(r.plan),
     billing: sanitizeForTerminal(r.billing),
     status: r.quarantined ? 'quarantined' : 'ok',
@@ -432,6 +434,7 @@ export function renderReservedAccounts(
     live: ' ',
     label: 'LABEL',
     email: 'EMAIL',
+    org: 'ORG',
     plan: 'PLAN',
     billing: 'BILLING',
     status: 'STATUS',
@@ -445,11 +448,12 @@ export function renderReservedAccounts(
   const padded = (c: Cells): string[] => keys.map((k) => c[k].padEnd(width(k)));
   // Pad first, paint after: ANSI codes are zero-width, so alignment survives.
   const line = (c: Cells): string => {
-    const [live, label, email, plan, billing, status, includedBy, id] = padded(c);
+    const [live, label, email, org, plan, billing, status, includedBy, id] = padded(c);
     return [
       palette.green(live ?? ''),
       palette.bold(label ?? ''),
       email ?? '',
+      org ?? '',
       plan ?? '',
       palette.dim(billing ?? ''),
       c.status === 'quarantined' ? palette.red(status ?? '') : (status ?? ''),

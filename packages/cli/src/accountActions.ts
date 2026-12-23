@@ -32,7 +32,7 @@ import {
   type ActivateResult,
   type StoredAccount,
 } from '@claude-control/switch-engine';
-import { sanitizeForTerminal } from './ansi.js';
+import { sanitizeForTerminal, type Palette } from './ansi.js';
 import { withCaptureDir } from './captureDir.js';
 import { buildEngine, CliFailure, fail } from './context.js';
 import { sweepBeforeLeaseRefusal } from './leaseCli.js';
@@ -515,6 +515,8 @@ export interface AddOptions {
    *  does not leave them looking at a hung command, and a cleanup warning lands after the news
    *  that the account was added, not before it. */
   onAdded?: (outcome: AddOutcome) => void;
+  // Omitted by a caller that draws its own screen: the note must stay plain there.
+  palette?: Palette;
 }
 
 /** What an add did. `fresh` says which flow ran: a plain add also makes the account active, a
@@ -527,9 +529,13 @@ export interface AddOutcome {
 }
 
 // Advice only: a registry that cannot be listed must not turn a stored account into a failed add.
-async function noteFor(engine: Engine, account: StoredAccount): Promise<{ note?: string }> {
+async function noteFor(
+  engine: Engine,
+  account: StoredAccount,
+  palette: Palette | undefined,
+): Promise<{ note?: string }> {
   try {
-    const note = sharedPoolNote(account, await engine.listAllAccounts());
+    const note = sharedPoolNote(account, await engine.listAllAccounts(), palette);
     return note === undefined ? {} : { note };
   } catch {
     return {};
@@ -545,7 +551,13 @@ export async function addAccount(
 ): Promise<AddOutcome> {
   const onAdded = opts.onAdded ?? (() => {});
   if (opts.fresh) {
-    return addFreshAccount(label, opts.loginWindow ?? claudeLoginWindow, onAdded, ctx);
+    return addFreshAccount(
+      label,
+      opts.loginWindow ?? claudeLoginWindow,
+      onAdded,
+      ctx,
+      opts.palette,
+    );
   }
   const engine = engineOf(ctx);
   let account: StoredAccount;
@@ -576,7 +588,7 @@ export async function addAccount(
     account,
     fresh: false,
     message: `Added ${account.label} (${account.id}) and set it active.`,
-    ...(await noteFor(engine, account)),
+    ...(await noteFor(engine, account, opts.palette)),
   };
   onAdded(outcome);
   return outcome;
@@ -600,6 +612,7 @@ async function addFreshAccount(
   loginWindow: LoginWindow,
   onAdded: (outcome: AddOutcome) => void,
   ctx: AccountActionContext,
+  palette: Palette | undefined,
 ): Promise<AddOutcome> {
   const engine = engineOf(ctx);
   const paths = defaultPaths();
@@ -638,7 +651,7 @@ async function addFreshAccount(
       message:
         `Added ${account.label} (${account.id}). Your current login was not touched - ` +
         `\`cctl switch ${account.label}\` to use it.`,
-      ...(await noteFor(engine, account)),
+      ...(await noteFor(engine, account, palette)),
     };
     onAdded(added);
     return undefined;

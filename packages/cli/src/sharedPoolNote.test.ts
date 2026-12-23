@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { StoredAccount } from '@claude-control/switch-engine';
+import { ANSI_PALETTE } from './ansi.js';
 import { sharedPoolNote } from './sharedPoolNote.js';
 
 const row = (id: string, label: string, extra: Partial<StoredAccount> = {}): StoredAccount => ({
@@ -12,10 +13,8 @@ const row = (id: string, label: string, extra: Partial<StoredAccount> = {}): Sto
 });
 
 const COST =
-  '  Auto-switch can move a running session between it and accounts of other organizations. Each\n' +
-  '  such move re-sends the conversation uncached (roughly 10 to 20 times the input cost of an\n' +
-  '  ordinary turn), drops earlier thinking on models that tie thinking to an organization, and\n' +
-  '  runs the session under the other organization from then on.\n';
+  '  Auto-switch between organizations re-sends the conversation uncached\n' +
+  "  (10 to 20 times a turn's input cost) and can drop earlier thinking.\n";
 
 describe('sharedPoolNote', () => {
   it('warns about an organization seat stored beside an account of another organization', () => {
@@ -28,7 +27,7 @@ describe('sharedPoolNote', () => {
     expect(sharedPoolNote(seat, [other, seat])).toBe(
       'note: "work" is an organization seat in the shared pool.\n' +
         COST +
-        "  To keep it to chosen folders instead: cctl folder include <folder> 'work'",
+        "  Keep it to chosen folders: cctl folder include <folder> 'work'",
     );
   });
 
@@ -61,11 +60,32 @@ describe('sharedPoolNote', () => {
       organizationUuid: 'org-b',
     });
     expect(sharedPoolNote(second, [first, second])).toBe(
-      'note: "work" and "personal" are one account signed in to two\n' +
-        '  organizations, and "work" is in the shared pool.\n' +
+      'note: "work" and "personal" are one account in two organizations.\n' +
         COST +
-        "  To keep it to chosen folders instead: cctl folder include <folder> 'work'",
+        "  Keep it to chosen folders: cctl folder include <folder> 'work'",
     );
+  });
+
+  it('stays within 76 columns a line', () => {
+    const seat = row('s', 'work', { subscriptionType: 'team' });
+    const lines = sharedPoolNote(seat, [row('o', 'old'), seat])?.split('\n') ?? [];
+    expect(lines).toHaveLength(4);
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(76);
+  });
+
+  it('paints the tag, the labels, the cost and the command, and changes no visible text', () => {
+    const first = row('p', 'personal', { accountUuid: 'acct-1', organizationUuid: 'org-a' });
+    const second = row('w', 'work', { accountUuid: 'acct-1', organizationUuid: 'org-b' });
+    const p = ANSI_PALETTE;
+    const painted = sharedPoolNote(second, [first, second], p);
+    expect(painted).toBe(
+      `${p.yellow('note:')} "${p.bold('work')}" and "${p.bold('personal')}" are one account in two organizations.\n` +
+        '  Auto-switch between organizations re-sends the conversation uncached\n' +
+        `  (${p.yellow("10 to 20 times a turn's input cost")}) and can drop earlier thinking.\n` +
+        `  Keep it to chosen folders: ${p.cyan("cctl folder include <folder> 'work'")}`,
+    );
+    const codes = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+    expect(painted?.replace(codes, '')).toBe(sharedPoolNote(second, [first, second]));
   });
 
   it('says nothing for an ordinary personal-plan account', () => {

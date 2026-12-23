@@ -66,6 +66,22 @@ describe('renderAccountsTable', () => {
     ).not.toContain(rlo);
   });
 
+  it('shows the organization of each account that records one, as plain text', () => {
+    const esc = String.fromCharCode(27);
+    const out = renderAccountsTable(
+      [acct('id-1', 'w'), acct('id-2', 'x')],
+      null,
+      PLAIN_PALETTE,
+      Date.now(),
+      new Map([['id-1', `Example${esc}[31m Co`]]),
+    );
+    const [header, w, x] = out.split('\n');
+    expect(out).not.toContain(esc);
+    expect(header).toMatch(/EMAIL\s+ORG\s+PLAN/);
+    expect(w!.indexOf('Example[31m Co')).toBe(header!.indexOf('ORG'));
+    expect(x!.slice(header!.indexOf('ORG'))).toMatch(/^- /);
+  });
+
   it('prompts to add when empty', () => {
     expect(renderAccountsTable([], null)).toMatch(/No accounts yet/);
   });
