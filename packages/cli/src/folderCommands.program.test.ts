@@ -57,6 +57,9 @@ vi.mock('@claude-control/switch-engine', async (importOriginal) => {
 // The CLI's single seam onto the switch engine.
 const engine = vi.hoisted(() => ({
   backfillAccountMetadata: vi.fn(() => Promise.resolve(0)),
+  storedOrganizationName: vi.fn((_id: string): Promise<string | undefined> =>
+    Promise.resolve(undefined),
+  ),
   dedupeAccounts: vi.fn(() => Promise.resolve({ merged: [], relabelled: [] })),
   listAccounts: vi.fn((): Promise<AccountView[]> => Promise.resolve([])),
   listAllAccounts: vi.fn((): Promise<AccountView[]> => Promise.resolve([])),
@@ -882,14 +885,28 @@ describe('cctl accounts list', () => {
     const reserved = cells('e@example.com');
     // Shared: [marker?, label, email, plan, billing, ...]; reserved likewise up to billing.
     const after = (row: string[], email: string) => row.slice(row.indexOf(email) + 1);
-    expect(after(shared, 't@example.com').slice(0, 2)).toEqual([
+    expect(after(shared, 't@example.com').slice(0, 3)).toEqual([
+      '-',
       '5x',
       expect.stringMatching(/\(est\.\)$/),
     ]);
-    expect(after(reserved, 'e@example.com').slice(0, 2)).toEqual(
-      after(shared, 't@example.com').slice(0, 2),
+    expect(after(reserved, 'e@example.com').slice(0, 3)).toEqual(
+      after(shared, 't@example.com').slice(0, 3),
     );
-    expect(lines.find((l) => l.includes('INCLUDED BY'))).toMatch(/PLAN\s+BILLING\s+STATUS/);
+    expect(lines.find((l) => l.includes('INCLUDED BY'))).toMatch(/ORG\s+PLAN\s+BILLING\s+STATUS/);
+  });
+
+  it('shows the stored organization in the shared table and the reserved one', async () => {
+    const shared = account('t', { label: 'T', emailAddress: 't@example.com' });
+    engine.listAccounts.mockResolvedValue([shared]);
+    engine.listAllAccounts.mockResolvedValue([shared, E]);
+    engine.listRules.mockResolvedValue([ruleOn(research, { include: ['e'] })]);
+    engine.storedOrganizationName.mockImplementation((id) => Promise.resolve(`Org of ${id}`));
+    const r = await runCli(['accounts', 'list']);
+    engine.storedOrganizationName.mockResolvedValue(undefined);
+    const line = (email: string) => r.out.split('\n').find((l) => l.includes(email));
+    expect(line('t@example.com')).toContain('Org of t');
+    expect(line('e@example.com')).toContain('Org of e');
   });
 
   it('adds nothing when no folder has a rule', async () => {

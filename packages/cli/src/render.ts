@@ -39,6 +39,7 @@ export function renderAccountsTable(
   activeId: string | null,
   palette: Palette = PLAIN_PALETTE,
   nowMs: number = Date.now(),
+  orgs: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (accounts.length === 0) return 'No accounts yet. Add one with: cctl accounts add <label>';
 
@@ -50,6 +51,7 @@ export function renderAccountsTable(
     active: a.id === activeId ? '*' : ' ',
     label: sanitizeForTerminal(a.label),
     email: sanitizeForTerminal(a.emailAddress ?? '-'),
+    org: sanitizeForTerminal(orgs.get(a.id) ?? '-'),
     plan: sanitizeForTerminal(planLabel(a)),
     billing: sanitizeForTerminal(billingLabel(a, nowMs)),
     // Quarantine wins when both apply: it is the reason the account CANNOT be used, which
@@ -62,6 +64,7 @@ export function renderAccountsTable(
     active: ' ',
     label: 'LABEL',
     email: 'EMAIL',
+    org: 'ORG',
     plan: 'PLAN',
     billing: 'BILLING',
     status: 'STATUS',
@@ -71,6 +74,7 @@ export function renderAccountsTable(
     active: 1,
     label: colWidth(rows, headers, 'label'),
     email: colWidth(rows, headers, 'email'),
+    org: colWidth(rows, headers, 'org'),
     plan: colWidth(rows, headers, 'plan'),
     billing: colWidth(rows, headers, 'billing'),
     status: colWidth(rows, headers, 'status'),
@@ -82,13 +86,14 @@ export function renderAccountsTable(
     r.active.padEnd(widths.active),
     r.label.padEnd(widths.label),
     r.email.padEnd(widths.email),
+    r.org.padEnd(widths.org),
     r.plan.padEnd(widths.plan),
     r.billing.padEnd(widths.billing),
     r.status.padEnd(widths.status),
     r.id.padEnd(widths.id),
   ];
   const rowLine = (r: (typeof rows)[number]) => {
-    const [active, label, email, plan, billing, status, id] = cells(r);
+    const [active, label, email, org, plan, billing, status, id] = cells(r);
     // Red is reserved for a fault. Exclusion is a deliberate setting, so it reads as quiet
     // (dim) — visible without implying anything is wrong with the account.
     const paintStatus =
@@ -101,6 +106,7 @@ export function renderAccountsTable(
       palette.green(active ?? ''),
       palette.bold(label ?? ''),
       email ?? '',
+      org ?? '',
       plan ?? '',
       palette.dim(billing ?? ''),
       paintStatus(status ?? ''),
