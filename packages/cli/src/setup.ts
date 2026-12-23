@@ -486,9 +486,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
     );
   } else {
     io.write(`Relay URL: ${p.bold(relayUrl)}\n`);
-    io.write(
-      p.dim('Override with `cctl daemon run --relay <url>` or the CCTL_RELAY_URL env var.\n'),
-    );
+    io.write(p.dim('Change it with `cctl settings set relay <url>`.\n'));
     const probe = await deps.probeRelay(relayUrl);
     io.write(
       (probe.reachable ? `${p.green('[ok]')} ` : `${p.yellow('[--]')} `) +
@@ -506,7 +504,7 @@ export async function runSetup(deps: SetupDeps, options: SetupOptions = {}): Pro
     io.write(p.dim('Skipped: there is no relay to pair with.\n'));
   } else if (paired) {
     io.write(
-      `${p.green('Already paired.')} Re-pair later with \`cctl daemon run --pair <code>\`.\n`,
+      `${p.green('Already paired.')} Re-pair anytime: \`cctl pair\`, then \`cctl daemon restart\`.\n`,
     );
   } else {
     io.write(

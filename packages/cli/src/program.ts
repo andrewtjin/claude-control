@@ -717,7 +717,7 @@ export function buildProgram(): Command {
     .option('--reconfigure', 're-run every step even when setup already looks complete')
     .option(
       '--relay <url>',
-      'relay WebSocket url to pair against (else CCTL_RELAY_URL or relayUrl in config.json)',
+      'relay to pair against, this run only (to keep it: cctl settings set relay <url>)',
     )
     .action(async (opts: { reconfigure?: boolean; relay?: string }) => {
       const { io, close } = createWizardIo();
@@ -1012,7 +1012,10 @@ export function buildProgram(): Command {
     .command('pair')
     .description('bind this machine to the Discord bot using a /pair code')
     .argument('[code]', 'the one-time code from Discord /pair (prompted if omitted)')
-    .option('--relay <url>', 'relay WebSocket url to pair against')
+    .option(
+      '--relay <url>',
+      'relay to pair against, this run only (to keep it: cctl settings set relay <url>)',
+    )
     .action(async (codeArg: string | undefined, opts: { relay?: string }) => {
       const relayUrl = await resolveRelayUrl(opts.relay);
       if (relayUrl === undefined) fail(NO_RELAY_MESSAGE);

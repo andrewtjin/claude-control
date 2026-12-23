@@ -233,7 +233,10 @@ export class ControlPlaneClient {
       this.stopQueueing('no relay configured');
       throw new ControlPlaneRejectionError(NO_RELAY_MESSAGE);
     }
-    this.identity = await this.opts.identityStore.load();
+    // A pairing code asks for a new identity: a loaded one would say hello and never claim it.
+    this.identity = hasPairingCode(this.opts.pairingCode)
+      ? undefined
+      : await this.opts.identityStore.load();
     // Unpaired with nothing to pair with: fail HERE, before touching the network. Without this
     // guard the socket's open handler would encode a pair.claim with an empty pairingCode,
     // which the wire schema rejects — a synchronous throw inside a ws event handler, i.e. a

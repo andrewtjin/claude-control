@@ -318,6 +318,39 @@ describe('ControlPlaneClient', () => {
     expect(identityStore.current()).toBeUndefined();
   });
 
+  it('a pairing code claims a new identity even when another relay issued the stored one', async () => {
+    const identityStore = memoryIdentityStore({ daemonId: 'from-another-relay', daemonToken: 't' });
+    client = new ControlPlaneClient({
+      url: relay.url(),
+      identityStore,
+      store,
+      hostLabel: 'h',
+      pairingCode: 'code-1',
+      reconnectBaseMs: 10,
+    });
+    await client.connect();
+    expect(identityStore.current()).toEqual({
+      daemonId: 'assigned-daemon-1',
+      daemonToken: 'token-for-assigned-daemon-1',
+    });
+  });
+
+  it('a refused pairing code leaves the stored identity in place', async () => {
+    const stored: DaemonIdentity = { daemonId: 'assigned-daemon-1', daemonToken: 'still-good' };
+    const identityStore = memoryIdentityStore(stored);
+    client = new ControlPlaneClient({
+      url: relay.url(),
+      identityStore,
+      store,
+      hostLabel: 'h',
+      pairingCode: 'wrong-code',
+      reconnectBaseMs: 10,
+    });
+    await expect(client.connect()).rejects.toBeInstanceOf(ControlPlaneRejectionError);
+    expect(relay.received.map((e) => e.type)).toEqual(['pair.claim']);
+    expect(identityStore.current()).toEqual(stored);
+  });
+
   it('rejects on a hello version/token mismatch', async () => {
     const badRelay = new FakeRelay({ rejectHello: true });
     await badRelay.listen();

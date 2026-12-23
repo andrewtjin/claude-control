@@ -1335,13 +1335,15 @@ stays available afterwards).
 ```
 cctl pair              # prompts for the code interactively
 cctl pair <code>       # bind this machine to the Discord bot using a one-time /pair code
-cctl pair <code> --relay <url>
+cctl pair <code> --relay <url>   # that relay, this run only (keep it: cctl settings set relay)
 ```
 
 Pairing codes are case-insensitive and tolerate stray whitespace/dashes (`AB-CD 12` and
 `abcd12` pair identically). `cctl pair` only adopts and persists the daemon identity —
 start (or restart) the daemon afterward to actually connect (`cctl daemon restart`).
-It needs a relay: with none configured it stops and says how to set one.
+It needs a relay: with none configured it stops and says how to set one. On a machine that
+is already paired it replaces the pairing once the new code is accepted; a refused code
+leaves the old pairing in place.
 
 Failure is reason-specific, never a raw error:
 

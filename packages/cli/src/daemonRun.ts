@@ -404,11 +404,7 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
     logger.warn({ err }, 'could not persist the effective-settings report');
   });
 
-  // An explicit --pair means "adopt a NEW identity", so any previously adopted one is
-  // discarded first — otherwise the client would see a stored identity and skip pairing.
-  const identityPath = join(dataDir, 'daemon-identity.enc');
-  if (options.pair) await rm(identityPath, { force: true });
-  const identityStore = dpapiIdentityStore(identityPath, protector);
+  const identityStore = dpapiIdentityStore(join(dataDir, 'daemon-identity.enc'), protector);
 
   // The poller reads tokens straight from the vault WITHOUT switching. When an idle
   // account's vault token has expired, the getter asks the ENGINE to refresh it — inside the
@@ -720,9 +716,9 @@ export async function runDaemon(options: DaemonRunOptions): Promise<void> {
   //     exactly as a synchronous startup failure always did.
   void daemon.start().catch((err: unknown) => {
     if (err instanceof ControlPlaneRejectionError) {
-      // With no relay this is the plain local-only install, not a fault to report.
-      if (relayUrl !== undefined) {
-        logger.error({ err }, 'control plane refused this daemon; running local-only');
+      // With no relay and no code to claim, this is the plain local-only install, not a fault.
+      if (relayUrl !== undefined || options.pair !== undefined) {
+        logger.error({ err }, 'not connected to a control plane; running local-only');
       }
       return;
     }

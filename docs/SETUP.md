@@ -203,8 +203,8 @@ Daemon is not running — start it with `cctl daemon supervise`.
 
 The wizard ends with the same summary `cctl status` and bare `cctl` render: which
 accounts are captured, whether hooks are installed (and where), the relay URL, whether
-the daemon/autostart is up, and pairing state. If pairing succeeded, one more line is
-appended:
+the daemon/autostart is up, and pairing state. When the machine is paired, and the wizard
+did not just ask you to restart the daemon, one more line is appended:
 
 ```
 Your usage numbers reach your phone within ~1 minute (the daemon polls once a minute).
