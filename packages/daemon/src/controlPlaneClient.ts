@@ -116,7 +116,7 @@ export interface ControlPlaneClientOptions {
  *  to do next rather than describe internal state. */
 const NOT_PAIRED_MESSAGE =
   'this daemon is not paired (no stored identity) - get a pairing code from the bot with ' +
-  '/pair in Discord, then run `cctl daemon run --pair <code>`';
+  '/pair in Discord, then run `cctl pair <code>` and `cctl daemon restart`';
 
 export const NO_RELAY_MESSAGE =
   'no relay is configured, so Discord control is off - to use it, run your own bot ' +

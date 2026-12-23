@@ -283,7 +283,9 @@ describe('ControlPlaneClient', () => {
         return new WebSocket(url);
       },
     });
-    await expect(client.connect()).rejects.toThrow(/not paired.*--pair/s);
+    await expect(client.connect()).rejects.toThrow(
+      /not paired.*`cctl pair <code>`.*cctl daemon restart/s,
+    );
     // Typed as a terminal control-plane rejection so runDaemon keeps serving local-only
     // instead of exiting (an exit under supervise would respawn-storm on an unfixable state).
     await expect(client.connect()).rejects.toBeInstanceOf(ControlPlaneRejectionError);

@@ -76,6 +76,9 @@ describe('handlePair', () => {
     expect(result.kind).toBe('text');
     if (result.kind !== 'text') throw new Error('unreachable');
     expect(result.text).toContain('Pairing code');
+    // A machine that is set up already runs a daemon, and a second one refuses to start.
+    expect(result.text).toMatch(/run `cctl pair \S+`/);
+    expect(result.text).not.toContain('daemon run');
   });
 });
 
