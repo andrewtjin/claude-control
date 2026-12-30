@@ -35,6 +35,7 @@ const engine = vi.hoisted(() => ({
   listAllAccounts: vi.fn((): Promise<StoredAccount[]> => Promise.resolve([])),
   storedOrganizationName: vi.fn((): Promise<string | undefined> => Promise.resolve(undefined)),
   readLiveOauth: vi.fn(() => Promise.resolve(undefined)),
+  assertVaultCanEncrypt: vi.fn((): Promise<void> => Promise.resolve()),
 }));
 vi.mock('./context.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./context.js')>()),
