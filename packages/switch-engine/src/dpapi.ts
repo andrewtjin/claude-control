@@ -40,25 +40,36 @@ export interface Protector {
 // $ProgressPreference silences Windows PowerShell 5.1's progress records ("Preparing
 // modules for first use."), which it serializes as `#< CLIXML ...` noise on stderr whenever
 // stderr is redirected — otherwise every DPAPI call spams the daemon/CLI console with it.
-const PROTECT_PS = `
+function dpapiScript(method: 'Protect' | 'Unprotect'): string {
+  // One plain error line, code first: PowerShell's own is CLIXML in the display language.
+  return `
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-Add-Type -AssemblyName System.Security
-$in=[Console]::In.ReadToEnd().Trim()
-$bytes=[Convert]::FromBase64String($in)
-$prot=[System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([Convert]::ToBase64String($prot))
+try {
+  Add-Type -AssemblyName System.Security
+  $in=[Console]::In.ReadToEnd().Trim()
+  $bytes=[Convert]::FromBase64String($in)
+  $out=[System.Security.Cryptography.ProtectedData]::${method}($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+  [Console]::Out.Write([Convert]::ToBase64String($out))
+} catch {
+  $e=$_.Exception.GetBaseException()
+  [Console]::Error.Write(('0x{0:X8} {1}' -f $e.HResult,$e.Message.Trim()))
+  exit 1
+}
 `;
+}
 
-const UNPROTECT_PS = `
-$ErrorActionPreference='Stop'
-$ProgressPreference='SilentlyContinue'
-Add-Type -AssemblyName System.Security
-$in=[Console]::In.ReadToEnd().Trim()
-$bytes=[Convert]::FromBase64String($in)
-$plain=[System.Security.Cryptography.ProtectedData]::Unprotect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([Convert]::ToBase64String($plain))
-`;
+// Windows' answer in a logon that carried no password, such as an SSH session signed in with a key.
+const ACCESS_DENIED = '0x80070005';
+
+export function dpapiFailureMessage(stderr: string): string {
+  if (!stderr.startsWith(ACCESS_DENIED)) return 'DPAPI operation failed';
+  return (
+    `this Windows session cannot use DPAPI, which encrypts the vault (${stderr}). ` +
+    'An SSH session signed in with a key is one such session. ' +
+    "Run cctl from the machine's desktop or over Remote Desktop instead."
+  );
+}
 
 /** PowerShell wants -EncodedCommand as base64 of the UTF-16LE script text. */
 function encodeCommand(script: string): string {
@@ -81,7 +92,13 @@ parentPort.on('message', (msg) => {
     const stdout = execFileSync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', msg.encodedCommand],
-      { input: msg.inputBase64, windowsHide: true, maxBuffer: msg.maxOutputBytes },
+      {
+        input: msg.inputBase64,
+        // Given no stdio, execFileSync copies the child's stderr to this process's own.
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        maxBuffer: msg.maxOutputBytes,
+      },
     );
     parentPort.postMessage({ id: msg.id, ok: true, stdout: stdout.toString('utf8').trim() });
   } catch (err) {
@@ -150,7 +167,7 @@ function ensureDpapiWorker(): Worker {
     }
     const stderr = msg.stderr ?? '';
     call.reject(
-      new VaultError('DPAPI operation failed', {
+      new VaultError(dpapiFailureMessage(stderr), {
         cause: new Error(
           `powershell exit code ${msg.code ?? 'null'}${stderr ? `: ${stderr}` : ''}`,
         ),
@@ -193,14 +210,14 @@ export class DpapiProtector implements Protector {
     if (process.platform !== 'win32') {
       return Promise.reject(new VaultError('DPAPI is only available on Windows'));
     }
-    return runPowerShell(PROTECT_PS, plaintext.toString('base64'));
+    return runPowerShell(dpapiScript('Protect'), plaintext.toString('base64'));
   }
 
   async unprotect(blob: string): Promise<Buffer> {
     if (process.platform !== 'win32') {
       throw new VaultError('DPAPI is only available on Windows');
     }
-    return Buffer.from(await runPowerShell(UNPROTECT_PS, blob), 'base64');
+    return Buffer.from(await runPowerShell(dpapiScript('Unprotect'), blob), 'base64');
   }
 }
 

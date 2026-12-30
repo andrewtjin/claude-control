@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { DpapiProtector, InsecurePassthroughProtector } from './dpapi.js';
+import { describe, it, expect, vi } from 'vitest';
+import { DpapiProtector, InsecurePassthroughProtector, dpapiFailureMessage } from './dpapi.js';
 
 describe('InsecurePassthroughProtector', () => {
   it('round-trips arbitrary bytes', async () => {
@@ -80,18 +80,38 @@ describe.skipIf(process.platform !== 'win32')(
 
     it('captures PowerShell stderr in the rejection instead of leaking it to the console', async () => {
       const p = new DpapiProtector();
-      // Valid base64 that is NOT a DPAPI blob → ProtectedData::Unprotect throws inside
-      // PowerShell, which writes the error to stderr. The async runner must capture that
-      // text into the rejected error's cause — never print it on the parent console.
+      const written = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
-        await p.unprotect(Buffer.from('definitely not a dpapi blob').toString('base64'));
-        expect.unreachable('unprotect of a non-DPAPI blob must reject');
-      } catch (err) {
-        const cause = (err as { cause?: { message?: unknown } }).cause;
-        expect(typeof cause?.message).toBe('string');
-        expect((cause?.message as string).length).toBeGreaterThan(0);
-        expect(cause?.message as string).toMatch(/exit code/);
+        // Valid base64 that is NOT a DPAPI blob: ProtectedData::Unprotect throws inside PowerShell.
+        const err: unknown = await p
+          .unprotect(Buffer.from('definitely not a dpapi blob').toString('base64'))
+          .then(
+            () => undefined,
+            (e: unknown) => e,
+          );
+        // The worker's stderr is piped to this thread on its own port, behind the reply.
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        expect(written).not.toHaveBeenCalled();
+        const cause = (err as { cause?: { message?: unknown } }).cause?.message;
+        expect(cause).toMatch(/^powershell exit code 1: 0x[0-9A-F]{8} \S/);
+        expect(cause).not.toContain('CLIXML');
+      } finally {
+        written.mockRestore();
       }
     });
   },
 );
+
+describe('dpapiFailureMessage', () => {
+  it('says the session cannot use DPAPI when Windows denies access to the key', () => {
+    const message = dpapiFailureMessage('0x80070005 Access is denied.');
+    expect(message).toContain('0x80070005 Access is denied.');
+    expect(message).toContain('SSH session signed in with a key');
+    expect(message).toContain('Remote Desktop');
+  });
+
+  it('keeps the plain line for every other failure', () => {
+    expect(dpapiFailureMessage('0x8007000D The data is invalid.')).toBe('DPAPI operation failed');
+    expect(dpapiFailureMessage('')).toBe('DPAPI operation failed');
+  });
+});
