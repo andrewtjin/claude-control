@@ -19,6 +19,7 @@ import {
   UnknownAccountError,
   RefreshError,
   LockTimeoutError,
+  VaultError,
 } from './errors.js';
 import { acquireLock } from './lock.js';
 import type { ClaudeOauth, CredentialBundle, OauthAccount } from './types.js';
@@ -265,6 +266,28 @@ describe('captureFromConfigDir', () => {
     const emptyDir = join(h.paths.claudeDir, '..', 'empty-capture');
     await mkdir(emptyDir, { recursive: true });
     await expect(h.engine.captureFromConfigDir('x', emptyDir)).rejects.toBeInstanceOf(RefreshError);
+  });
+});
+
+describe('assertVaultCanEncrypt', () => {
+  it('resolves when the protector can encrypt, and stores nothing', async () => {
+    const h = await harness();
+    await expect(h.engine.assertVaultCanEncrypt()).resolves.toBeUndefined();
+    expect(await h.engine.listAccounts()).toEqual([]);
+  });
+
+  it("rejects with the protector's own error when it cannot", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ce-eng-'));
+    dirs.push(root);
+    const denied = new VaultError('this Windows session cannot use DPAPI');
+    const engine = new SwitchEngine({
+      paths: sandboxPaths(root),
+      protector: {
+        protect: () => Promise.reject(denied),
+        unprotect: () => Promise.reject(denied),
+      },
+    });
+    await expect(engine.assertVaultCanEncrypt()).rejects.toBe(denied);
   });
 });
 

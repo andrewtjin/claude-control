@@ -117,6 +117,7 @@ function fakeEngine() {
         Promise.resolve({ ...work, id: 'new-1', label }),
     ),
     readLiveOauth: vi.fn(() => Promise.resolve(undefined)),
+    assertVaultCanEncrypt: vi.fn((): Promise<void> => Promise.resolve()),
   };
 }
 
@@ -588,6 +589,17 @@ describe('addAccount (fresh, in a throwaway window)', () => {
       message:
         'Added second (new-1). Your current login was not touched - `cctl switch second` to use it.',
     });
+    expect(await leftoverCaptureDirs()).toEqual([]);
+  });
+
+  it('opens no window when the vault cannot encrypt, so no sign-in is spent', async () => {
+    const { window, dirs } = recordingWindow();
+    const denied = new VaultError('this Windows session cannot use DPAPI');
+    engine.assertVaultCanEncrypt.mockRejectedValueOnce(denied);
+    await expect(addAccount('second', { fresh: true, loginWindow: window }, ctx)).rejects.toBe(
+      denied,
+    );
+    expect(dirs).toEqual([]);
     expect(await leftoverCaptureDirs()).toEqual([]);
   });
 

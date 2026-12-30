@@ -1629,6 +1629,8 @@ async function reloginAccount(ref: string): Promise<void> {
   const resolved = resolveAccountRef(await engine.listAllAccounts(), ref);
   if (!resolved.ok) fail(resolved.message);
   const account = resolved.account;
+  // Before the window, as the fresh add does: a vault that cannot encrypt would lose the sign-in.
+  await engine.assertVaultCanEncrypt();
 
   const paths = defaultPaths();
   // Same return-don't-fail contract as the fresh add (accountActions.ts): cleanup has to outlive every failure
@@ -1703,6 +1705,8 @@ async function reauthAccount(ref: string): Promise<void> {
   const resolved = resolveAccountRef(await engine.listAllAccounts(), ref);
   if (!resolved.ok) fail(resolved.message);
   const account = resolved.account;
+  // Before the link, as the fresh add does: a vault that cannot encrypt would lose the sign-in.
+  await engine.assertVaultCanEncrypt();
 
   const { verifier, challenge } = generatePkce();
   const state = generateState();

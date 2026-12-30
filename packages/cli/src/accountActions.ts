@@ -615,6 +615,8 @@ async function addFreshAccount(
   palette: Palette | undefined,
 ): Promise<AddOutcome> {
   const engine = engineOf(ctx);
+  // Before the window: a vault that cannot encrypt here would lose the sign-in made in it.
+  await engine.assertVaultCanEncrypt();
   const paths = defaultPaths();
   let added: AddOutcome | undefined;
   await withCaptureDir(dirname(paths.vaultDir), 'capture', async (captureDir) => {

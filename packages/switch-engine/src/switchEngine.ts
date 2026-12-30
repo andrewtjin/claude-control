@@ -7360,6 +7360,11 @@ export class SwitchEngine {
     });
   }
 
+  // Called before asking a person to sign in: a vault that cannot encrypt would lose the sign-in.
+  async assertVaultCanEncrypt(): Promise<void> {
+    await this.protector.protect(Buffer.from('cctl-vault-probe'));
+  }
+
   /**
    * Capture a login that was performed inside a TRANSIENT config dir (`CLAUDE_CONFIG_DIR`)
    * as a new stored account — without touching the live login or the active id. This is the
